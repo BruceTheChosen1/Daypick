@@ -12,6 +12,9 @@ if [[ "$mode" == release && ! -f "$HOME/.config/daypick-release/ed25519.key" ]];
 fi
 
 # Compile a snapshot. Never take a ZIP or a signature from a previous build.
+source_plist="$PWD/macos/Info.plist"
+requested="${2:-${DAYPICK_VERSION:-}}"
+unset DAYPICK_VERSION
 root="$PWD/dist/macos"
 mkdir -p "$root"
 work="$(mktemp -d "$root/.package.XXXXXXXX")"
@@ -20,6 +23,29 @@ cp -R macos "$work/"
 cd "$work"
 mkdir tmp
 export TMPDIR="$work/tmp"
+if [[ -n "$requested" ]]; then
+  # Keep the source untouched until collection and signature checks succeed.
+  python3 - "$requested" <<'PY'
+from pathlib import Path
+import plistlib, re, sys
+
+match = re.fullmatch(r'v?((?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2})', sys.argv[1])
+if not match:
+    sys.exit('请输入三段数字版本号，例如 1.0.1 或 v1.0.1。')
+plist = Path('macos/Info.plist')
+original = plist.read_bytes()
+info = plistlib.loads(original)
+if info['CFBundleShortVersionString'] != match[1]:
+    build = info['CFBundleVersion']
+    if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){0,2}', build):
+        sys.exit('Info.plist 构建号无效。')
+    prefix, dot, last = build.rpartition('.')
+    info['CFBundleShortVersionString'] = match[1]
+    info['CFBundleVersion'] = prefix + dot + str(int(last) + 1)
+    Path('original.plist').write_bytes(original)
+    plist.write_bytes(plistlib.dumps(info, sort_keys=False))
+PY
+fi
 DAYPICK_UNIVERSAL=1 bash macos/build.sh
 
 out=dist/macos/installer
@@ -99,3 +125,11 @@ for lang in zh-Hans zh-Hant en; do
 done
 unzip -tq "$out/Daypick-macOS.zip"
 /bin/zsh -f macos/collect-package.sh "$mode" "$root" "$out"
+if [[ -f original.plist ]]; then
+  if [[ -L "$source_plist" ]] || ! cmp -s original.plist "$source_plist"; then
+    echo "打包期间 Info.plist 已更改，已保留打包结果和你的修改，未回写版本。" >&2
+    exit 1
+  fi
+  mv macos/Info.plist "$source_plist"
+  echo "已更新 macos/Info.plist，版本 $version，构建号 $(plutil -extract CFBundleVersion raw "$source_plist")"
+fi

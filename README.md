@@ -78,11 +78,17 @@ open dist/macos
 
 访达打开后，将 `Daypick.app` 拖入个人「应用程序」文件夹。默认构建使用本机架构。
 
-**双击打包**　准备好 Xcode 后，双击项目根目录的 `打包 Daypick.command`。脚本读取 `macos/Info.plist` 中的版本号和构建号，使用已保存的源码（包括未提交的修改）构建 Apple 芯片与 Intel 通用包，完成后在访达中打开本次输出目录。
+### 从源码打包
 
-- 发布机有签名密钥时，生成完整的 5 个发布附件，保存到 `dist/macos/releases/v版本号/build构建号/`。签名或校验失败时停止。
-- 未配置密钥时，生成本地通用 PKG、ZIP 和 SHA-256 清单，保存到 `dist/macos/local/v版本号/build构建号/`。运行 `make package` 也可直接生成这 3 个文件。
-- 同版本、同构建号再次打包会另建目录，例如 `build2-2`。脚本不会修改版本号、安装应用或上传文件。详见[发布 Mac 更新](MACOS.md#发布-mac-更新)。
+在项目根目录运行以下命令。macOS 通用包支持 Apple 芯片和 Intel Mac。
+
+- `make package` 生成本地 PKG、ZIP 和 SHA-256 清单，保存在 `dist/macos/local/v版本号/build构建号/`。
+- `make release VERSION=v0.3.0` 使用发布机的签名密钥生成 5 个发布附件，保存在 `dist/macos/releases/v0.3.0/build构建号/`。请替换为实际版本号。签名或校验失败时停止。详见[发布 Mac 更新](MACOS.md#发布-mac-更新)。
+- `make package-windows` 生成未签名的 Windows x64 便携版 ZIP 和 SHA-256 清单，保存在 `dist/windows/v版本号/build序号/`。需要 Node.js 22 或更高版本、npm 和 Python 3.10 或更高版本。详见 [Windows 构建说明](windows/README.md)。
+
+本地打包默认沿用所选平台的版本。可用 `make package VERSION=1.0.1` 或 `make package-windows VERSION=1.0.1` 指定新版本。成功后 macOS 会更新 `macos/Info.plist`，版本变化时构建号加一。Windows 会同步更新应用、工具包和锁文件中的项目版本。
+
+同版本、同构建号再次打包会另建目录，保留之前的文件。打包不会安装应用或上传文件。
 
 应用、工作区读写、仓库合并与开发预览均使用 Swift，无需下载第三方依赖。运行 `make test` 执行原生测试和旧版数据兼容性检查。运行 `make live` 可在独立工作区预览界面。
 

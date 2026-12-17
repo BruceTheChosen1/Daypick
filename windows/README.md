@@ -19,6 +19,10 @@
 - 退出账号会在确认后移除本机 GitHub 登录、仓库连接和已同步的共享故事。存在未同步修改时会阻止退出。本机私人故事和远端仓库会保留。
 - 本版先提供跨平台同步和协作。尚未覆盖 Mac 的全部功能，例如历史回放、支线合并、全局标签管理及应用内更新。
 
+## 从 Mac 打包
+
+在项目根目录运行 `make package-windows`。默认读取 `windows/app/package.json` 的版本号，无需 macOS 发布密钥。用 `make package-windows VERSION=1.0.1` 指定新版本，或在下方的 `package.py` 命令后加 `--version 1.0.1`。打包程序会同步更新 `app/package.json`、`package.json` 和 `package-lock.json` 中的项目版本，保留依赖版本。失败时恢复原文件，跳过打包期间另有修改的文件。首次构建会在临时目录准备 npm 工具并下载 Electron，后续会校验并复用 `dist/windows/.cache` 中的 Electron 压缩包。
+
 ## 从源码构建
 
 在完整源码的 windows 目录使用 Node.js 22 或更高版本、npm 和 Python 3.10 或更高版本。测试还需 Git。

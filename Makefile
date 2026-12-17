@@ -24,22 +24,18 @@ live:
 	xcrun swift macos/Live/Launcher.swift
 
 package:
-	bash macos/package.sh
+	bash macos/package.sh local "$(VERSION)"
 
 release:
 	bash macos/release.sh "$(VERSION)"
 
-.PHONY: install-hooks check-staged test-hooks
-
-install-hooks:
-	python3 -B scripts/check_staged.py --install
-
-check-staged:
-	python3 -B scripts/check_staged.py
-
-test-hooks:
-	python3 -B scripts/test_check_staged.py
-
 .PHONY: test-package
 test-package:
 	bash macos/test-package.sh
+
+.PHONY: package-windows
+PACKAGE_WINDOWS = python3 windows/package.py --prepare --version "$(VERSION)"
+package-windows:
+	$(PACKAGE_WINDOWS)
+
+-include Makefile.local

@@ -49,14 +49,14 @@ Daypick 仅提供 macOS 客户端。SwiftUI 和 AppKit 负责界面。任务、�
 ## 发布 Mac 更新
 
 1. 在发布机上确认待发布的提交，运行 `make test` 和 `make check-live`。该测试会在临时目录验证标签筛选、附件读取、签名、覆盖和回滚。
-2. 在 `macos/Info.plist` 中递增三段数字版本号和构建号。在配置了签名密钥的发布机上双击 `打包 Daypick.command`，或运行 `make release VERSION=v0.3.0`。例如版本 0.3.0、构建号 3 的附件都在 `dist/macos/releases/v0.3.0/build3/`。再次打包会生成 `build3-2`、`build3-3` 等目录，保留之前的文件。
+2. 在配置了签名密钥的发布机上运行 `make release VERSION=v0.3.0`，将示例版本替换为实际版本。版本变化时，打包程序会将构建号加一，验证成功后把版本号和构建号写回 `macos/Info.plist`。同版本再次打包沿用原构建号。例如版本 0.3.0、构建号 3 的附件都在 `dist/macos/releases/v0.3.0/build3/`。再次打包会生成 `build3-2`、`build3-3` 等目录，保留之前的文件。
 3. 进入本次生成的目录，运行 `shasum -a 256 -c *.sha256`。在 GitHub 为同一提交创建同名 Tag 和正式 Release，一起上传这 5 个文件。
    - `Daypick-0.3.0-build3-universal.pkg` 和 `Daypick-0.3.0-build3-universal.zip` 供用户下载安装。
    - `Daypick-macOS.zip` 与通用 ZIP 内容相同，`Daypick-macOS.zip.sig` 是它的 Ed25519 签名。客户端更新需要这两个固定文件名，请勿重命名或重新压缩。
    - `Daypick-0.3.0-build3-universal.sha256` 包含上述 4 个文件的 SHA-256。
 4. 客户端按数字比较 `v主版本.次版本.修订号` 或无 v 前缀的版本号。测试版请使用 `v0.2.2-beta.1` 这类带后缀的标签。每次更新都应提升版本号。
 
-发布私钥保存在发布机的 `~/.config/daypick-release/ed25519.key`，请单独加密备份，不要提交或作为附件发布。客户端只内置对应公钥。更换发布机时需要迁移同一把私钥。普通本地构建无需私钥。双击打包时如果未找到密钥，只会生成本地包。显式运行 `make release` 时缺少密钥会直接失败。运行 `make test-package` 可用临时密钥验证归档、重复打包和签名失败保护。
+发布私钥保存在发布机的 `~/.config/daypick-release/ed25519.key`，请单独加密备份，不要提交或作为附件发布。客户端只内置对应公钥。更换发布机时需要迁移同一把私钥。运行 `make package` 生成本地包无需私钥。运行 `make release` 时缺少密钥会直接失败。运行 `make test-package` 可用临时密钥验证归档、重复打包和签名失败保护。
 
 ## 按故事连接 GitHub 仓库
 
@@ -130,7 +130,7 @@ Daypick 仅提供 macOS 客户端。SwiftUI 和 AppKit 负责界面。任务、�
 
 日常修改后在项目根目录执行 `make install-local`，直接编译、签名并覆盖安装到 `~/Applications/Daypick.app`，不生成 ZIP 或 PKG。已打开的 Daypick 在下次启动时使用新版本。
 
-需要分发 ZIP 时，在项目根目录执行 `make build`。需要含 macOS 26 或更新 SDK 的 Xcode 开发工具。输出为 dist/macos/Daypick.app 和 dist/macos/Daypick-macOS.zip。执行 `make package` 会另行构建通用主程序和更新助手，在 `dist/macos/local/v版本号/build构建号/` 生成 PKG、ZIP 和 SHA-256 校验文件。若要安装，复制应用到个人「应用程序」目录。
+需要分发 ZIP 时，在项目根目录执行 `make build`。需要含 macOS 26 或更新 SDK 的 Xcode 开发工具。输出为 dist/macos/Daypick.app 和 dist/macos/Daypick-macOS.zip。执行 `make package` 沿用现有版本，也可用 `make package VERSION=1.0.1` 指定新版本。与发布打包一样，验证成功后才会写回版本，打包过程中修改过的配置文件会保留。命令会构建通用主程序和更新助手，在 `dist/macos/local/v版本号/build构建号/` 生成 PKG、ZIP 和 SHA-256 校验文件。若要安装，复制应用到个人「应用程序」目录。
 
 `make test` 覆盖任务、分支、布局、口令派生、密文校验、版本检查和按字段合并。`make test-native` 检查原生数据读写、分支操作、加密备份的双向读写兼容性，并在临时仓库解密快照验证个人故事隔离、旧连接迁移、按故事关联、一键更新、修改顺序与提交顺序相反时的结果、过期预览保护、红点和离线重启后的行为。`make test-sync` 在临时目录创建独立的裸仓库和两个客户端，验证推送、拉取、陈旧提交拒绝和解密，不会访问 GitHub。
 
@@ -138,7 +138,7 @@ Daypick 仅提供 macOS 客户端。SwiftUI 和 AppKit 负责界面。任务、�
 
 ## SwiftUI 热更新
 
-双击项目根目录的 `Daypick Live.command` 或运行 `make live`。运行 `make check-live` 只会编译并检查预览宿主和界面模块，不打开窗口。预览使用独立的 `~/Library/Application Support/Daypick Live/` 工作区。退出后保留已保存的数据。日常使用请打开 Daypick。
+在项目根目录运行 `make live` 启动预览。运行 `make check-live` 只会编译并检查预览宿主和界面模块，不打开窗口。预览使用独立的 `~/Library/Application Support/Daypick Live/` 工作区。退出后保留已保存的数据。日常使用请打开 Daypick。
 
 保存 `macos/Native/` 下的 SwiftUI 文件会自动编译并在原进程载入。当前视图、空间、分支和快速输入草稿由共享的 Store 保留。弹窗编辑和同步期间会延后刷新。编译失败会保留上次界面，错误显示在终端。修改后再次保存即可重试。
 
