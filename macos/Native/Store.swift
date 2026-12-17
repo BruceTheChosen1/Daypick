@@ -53,12 +53,13 @@ enum Naming {
   case line(String)
   case editLine(Space)
   case branch(Space)
+  case editBranch(String, Branch)
 }
 struct StoryTarget: Hashable {
   let address, id: String
 }
 struct AppToast: Identifiable {
-  enum Kind { case progress, success, warning }
+  enum Kind { case progress, success, warning, undo }
   let id = UUID()
   let text: String
   let kind: Kind
@@ -85,6 +86,7 @@ enum Panel: Identifiable {
   case deleteStory(Story)
   case leaveStory(Story)
   case archive(Archive)
+  case lineArchive(Space)
   case close(repo: String, branch: Branch, deleting: Bool)
   case repositoryAccess(String)
   case merge, backup, receivedInvitations, githubLogin, renewGitHubLogin, appUpdate(GitHubUpdate.Check)
@@ -96,6 +98,7 @@ enum Panel: Identifiable {
     case .deleteStory: "deleteStory"
     case .leaveStory: "leaveStory"
     case .archive: "archive"
+    case .lineArchive: "lineArchive"
     case .close: "close"
     case .appUpdate: "appUpdate"
     case .merge: "merge"
@@ -148,7 +151,6 @@ struct AccountSignOut: Equatable {
   var rejectedCredentials = Set<String>()
   private(set) var preparedSync: PreparedSync?
   @Published var error: String?
-  @Published var notice: String?
   @Published var focusID = UUID()
   @Published var filter = -1
   @Published var day = Date()
@@ -246,7 +248,9 @@ struct AccountSignOut: Equatable {
   var appUpdateTitle: String { availableAppTag.map { L("更新 Daypick 至 %1$@…", $0) } ?? L("检查应用更新…") }
   @Published var busy = false
   @Published private(set) var updatingStory: StoryTarget?
-  @Published private(set) var toast: AppToast?
+  @Published private var operationToast: AppToast?
+  @Published private(set) var notice: AppToast?
+  var toast: AppToast? { operationToast ?? (panel == nil ? notice : nil) }
   private var toastTimer: Task<Void, Never>?
   private let syncDelay: Duration
   private var idleTimer: Task<Void, Never>?
@@ -373,7 +377,7 @@ struct AccountSignOut: Equatable {
     for (id, copy) in draftCopies where next.repos.contains(where: { $0.storyID == copy }) {
       storyDrafts[copy] = storyDrafts.removeValue(forKey: id)
     }
-    if workspace?.selection != next.selection {
+    if workspace?.selection != next.selection || workspace?.activeSelection != next.activeSelection {
       let newStory = workspace?.space.storyID != next.space.storyID
       if newStory, let previous = workspace?.space.storyID {
         if draftCopies[previous] != next.space.storyID {
@@ -382,7 +386,9 @@ struct AccountSignOut: Equatable {
       }
       taskTarget =
         newStory && next.lines.count > 1 && next.branch.id == "main"
-        ? nil : next.selection
+        ? nil : next.activeSelection
+    } else if let target = taskTarget, next.archivedLines.contains(where: { $0.id == target.repoId }) {
+      taskTarget = nil
     }
     if let preparedProfile {
       profile = preparedProfile
@@ -505,11 +511,11 @@ struct AccountSignOut: Equatable {
 
   func showToast(_ text: String, kind: AppToast.Kind) {
     toastTimer?.cancel()
-    toast = AppToast(text: text, kind: kind)
+    operationToast = AppToast(text: text, kind: kind)
     guard kind != .progress else { return }
     toastTimer = Task { [weak self] in
       do { try await Task.sleep(for: .seconds(kind == .warning ? 6 : 2)) } catch { return }
-      self?.toast = nil
+      self?.operationToast = nil
     }
   }
 
@@ -532,7 +538,7 @@ struct AccountSignOut: Equatable {
           && page == originPage && profile.browserAccount?.id == account
       }
       @MainActor func finish() {
-        if toast?.id == progress { toast = nil }
+        if operationToast?.id == progress { operationToast = nil }
         openingTask = nil
         preparingPanel = false
         busy = false
@@ -813,12 +819,12 @@ struct AccountSignOut: Equatable {
         try apply(query(action, request))
       }
       if action == "replace" {
-        taskTarget = workspace?.lines.count == 1 ? workspace?.selection : nil
+        taskTarget = workspace?.lines.count == 1 ? workspace?.activeSelection : nil
       }
       notice = nil
       undoJSON = nil
       if let undo {
-        notice = undo
+        notice = AppToast(text: undo, kind: .undo)
         undoJSON = previous
         undoStories = edited
         timer?.cancel()
@@ -831,7 +837,9 @@ struct AccountSignOut: Equatable {
         }
       }
       if previous != json { scheduleSync(edited) }
-      if ["moveBranch", "completed", "deleted"].contains(action) {
+      if action == "archiveLine" {
+        if selection != workspace?.activeSelection { filter = -1 }
+      } else if ["moveBranch", "completed", "deleted"].contains(action) {
         if selection != workspace?.selection {
           filter = -1
         } else if let target = taskTarget, target.repoId == fields["repo"] as? String,
@@ -1218,7 +1226,7 @@ struct AccountSignOut: Equatable {
           $0.id == target.repoId && $0.branches.contains { $0.id == target.branchId }
         }) != true
       {
-        taskTarget = workspace?.selection
+        taskTarget = workspace?.activeSelection
       }
     } else {
       try apply(query("putConnection", ["sync": next.dictionary]))
@@ -1455,7 +1463,7 @@ struct AccountSignOut: Equatable {
         notice = nil
         if let target = taskTarget, self.workspace?.lines.contains(where: {
           $0.id == target.repoId && $0.branches.contains { $0.id == target.branchId }
-        }) != true { taskTarget = self.workspace?.selection }
+        }) != true { taskTarget = self.workspace?.activeSelection }
       }
       finishConnection(path)
       if verifyCollaboration, canReuseLoginForMembers(at: address) {
@@ -1606,7 +1614,8 @@ struct AccountSignOut: Equatable {
   }
   #endif
 
-  func undo() {
+  func undo(from toastID: UUID? = nil) {
+    if let toastID, toastID != notice?.id || toastID != toast?.id { return }
     guard flushInspector() else { return }
     guard let undoJSON else { return }
     do {

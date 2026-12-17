@@ -106,7 +106,8 @@ import SwiftUI
         #endif
       }
       CommandGroup(replacing: .newItem) {
-        Button(L("添加卡片")) { store.focusID = UUID() }.keyboardShortcut("n").disabled(!store.editable)
+        Button(L("添加卡片")) { store.focusID = UUID() }.keyboardShortcut("n")
+          .disabled(!store.editable || store.workspace?.activeSelection == nil)
         Button(L("GitHub 仓库同步…")) { store.openSync() }.keyboardShortcut(",").disabled(
           !store.editable)
         Button(L("在访达中显示数据文件夹")) { NSWorkspace.shared.open(store.root) }

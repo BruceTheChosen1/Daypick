@@ -1,5 +1,11 @@
 # Daypick for macOS
 
+Offer 编辑支线 in the active branch’s ellipsis menu. In the editable task inspector, let users click the main line and branch path to move a task to any main line or active branch in the same story. Keep historical snapshots read-only.
+
+Offer 完成主线 in the main line menu. Require users to finish every active branch and task manually before archiving a main line. Allow archiving the last one. Keep the story and its read-only archives accessible, with an empty state and 新建主线 instead of creating a replacement automatically. Show 主线已归档 · 不可恢复 in the existing top-right toast with a small gap before the 撤销 button.
+
+Use one style and the same single-line height for all toasts, including progress, success, warning and undo. Only wrapped or multiline text increases the height.
+
 Localize Daypick’s own interface, formatted messages and accessibility labels. Keep language preferences on the Mac and out of the shared workspace. Preserve user-authored text, existing activity records and stable identifiers across languages. Include translations in both the app and Daypick Live.
 
 Maintain only the native macOS application. Build the interface in `macos/Native` with SwiftUI and AppKit. Use the isolated Daypick Live app or a separate test workspace for interaction checks.
