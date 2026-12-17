@@ -86,7 +86,7 @@ open dist/macos
 - `make release VERSION=v0.3.0` 使用发布机的签名密钥生成 5 个发布附件，保存在 `dist/macos/releases/v0.3.0/build构建号/`。请替换为实际版本号。签名或校验失败时停止。详见[发布 Mac 更新](MACOS.md#发布-mac-更新)。
 - `make package-windows` 生成未签名的 Windows x64 便携版 ZIP 和 SHA-256 清单，保存在 `dist/windows/v版本号/build序号/`。需要 Node.js 22 或更高版本、npm 和 Python 3.10 或更高版本。详见 [Windows 构建说明](windows/README.md)。
 
-本地打包默认沿用所选平台的版本。可用 `make package VERSION=1.0.1` 或 `make package-windows VERSION=1.0.1` 指定新版本。成功后 macOS 会更新 `macos/Info.plist`，版本变化时构建号加一。Windows 会同步更新应用、工具包和锁文件中的项目版本。
+本地打包默认沿用所选平台的版本。可用 `make package VERSION=1.0.1` 或 `make package-windows VERSION=1.0.1` 指定新版本。macOS 可用 `make package VERSION=1.1.0-beta BUILD=7` 或 `make package VERSION=1.1.0-beta-7` 打包测试版。构建号由你指定，省略时沿用现值。成功后才回写 `macos/Info.plist`。Windows 会同步更新应用、工具包和锁文件中的项目版本。
 
 同版本、同构建号再次打包会另建目录，保留之前的文件。打包不会安装应用或上传文件。
 

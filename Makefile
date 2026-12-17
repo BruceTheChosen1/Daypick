@@ -24,10 +24,10 @@ live:
 	xcrun swift macos/Live/Launcher.swift
 
 package:
-	bash macos/package.sh local "$(VERSION)"
+	bash macos/package.sh local "$(VERSION)" "$(BUILD)"
 
 release:
-	bash macos/release.sh "$(VERSION)"
+	bash macos/release.sh "$(VERSION)" "$(BUILD)"
 
 .PHONY: test-package
 test-package:

@@ -44,6 +44,8 @@ Daypick 仅提供 macOS 客户端。SwiftUI 和 AppKit 负责界面。任务、�
 
 菜单栏「Daypick → 检查应用更新…」和右上角头像菜单都可以检查版本。应用在启动或回到前台时每天最多自动读取一次公开 Tag。发现新版后，菜单会显示版本号。不会自动下载或安装，也不会点亮工作区同步红点。
 
+正式版只接收正式版更新。Beta 版也接收更新的 Beta，包括同一基础版本下更大的构建号，例如 `1.1.0-beta-2` → `1.1.0-beta-10` → `1.1.0`。升级到正式版后只检查正式版。切换到 Beta 需要先手动安装一次 Beta 包。可在「关于 Daypick」或更新窗口查看完整版本号。
+
 手动检查遇到私有发布仓库时，可通过本机已配置的 SSH 读取 Tag。下载私有 Release 时，在更新窗口确认使用有读取权限的 GitHub 登录账号。公开版本检查不携带登录凭据。
 
 点「下载更新」后先校验发布签名、应用标识、版本、芯片架构和系统要求。点「安装并重启」后，Daypick 退出，再由安装助手交换应用包。若系统拒绝启动新版，助手会尝试恢复原版。安装目录需要当前用户有写入权限，建议使用个人「应用程序」文件夹。
@@ -51,12 +53,18 @@ Daypick 仅提供 macOS 客户端。SwiftUI 和 AppKit 负责界面。任务、�
 ## 发布 Mac 更新
 
 1. 在发布机上确认待发布的提交，运行 `make test` 和 `make check-live`。该测试会在临时目录验证标签筛选、附件读取、签名、覆盖和回滚。
-2. 在配置了签名密钥的发布机上运行 `make release VERSION=v0.3.0`，将示例版本替换为实际版本。版本变化时，打包程序会将构建号加一，验证成功后把版本号和构建号写回 `macos/Info.plist`。同版本再次打包沿用原构建号。例如版本 0.3.0、构建号 3 的附件都在 `dist/macos/releases/v0.3.0/build3/`。再次打包会生成 `build3-2`、`build3-3` 等目录，保留之前的文件。
-3. 进入本次生成的目录，运行 `shasum -a 256 -c *.sha256`。在 GitHub 为同一提交创建同名 Tag 和正式 Release，一起上传这 5 个文件。
+2. 在配置了签名密钥的发布机上运行 `make release VERSION=v0.3.0`，将示例版本替换为实际版本。用 `BUILD=3` 指定构建号，省略时沿用现有值。验证成功后才把版本号和构建号写回 `macos/Info.plist`。例如版本 0.3.0、构建号 3 的附件都在 `dist/macos/releases/v0.3.0/build3/`。再次打包会生成 `build3-2`、`build3-3` 等目录，保留之前的文件。
+3. 进入本次生成的目录，运行 `shasum -a 256 -c *.sha256`。在 GitHub 为同一提交创建对应的 Tag 和 Release，Beta 必须勾选 Pre-release，正式版不要勾选。一起上传这 5 个文件。
    - `Daypick-0.3.0-build3-universal.pkg` 和 `Daypick-0.3.0-build3-universal.zip` 供用户下载安装。
    - `Daypick-macOS.zip` 与通用 ZIP 内容相同，`Daypick-macOS.zip.sig` 是它的 Ed25519 签名。客户端更新需要这两个固定文件名，请勿重命名或重新压缩。
    - `Daypick-0.3.0-build3-universal.sha256` 包含上述 4 个文件的 SHA-256。
-4. 客户端按数字比较 `v主版本.次版本.修订号` 或无 v 前缀的版本号。测试版请使用 `v0.2.2-beta.1` 这类带后缀的标签。每次更新都应提升版本号。
+4. 客户端按数字比较 `v主版本.次版本.修订号` 或无 v 前缀的版本号。发布 Beta 时用 `make release VERSION=v1.1.0-beta BUILD=7`，对应的 Tag 为 `v1.1.0-beta-7`。正式版需提高三段数字版本号，仅改变构建号不会触发正式版更新。
+
+### 指定 Mac 版本和构建号
+
+- `make package VERSION=1.1.0-beta BUILD=7` 和 `make package VERSION=1.1.0-beta-7` 都生成 `1.1.0-beta-7`，目录为 `dist/macos/local/v1.1.0-beta-7/build7/`。完整版本号末尾的数字就是构建号。若同时提供 `BUILD`，两者必须相同。
+- 构建号使用无前导零的正整数。省略时保留原值，不自动递增。`make package VERSION=1.1.0 BUILD=8` 生成正式版，并清除 Beta 标记。
+- `CFBundleShortVersionString` 保存三段数字，`CFBundleVersion` 保存构建号。仅 Beta 写入 `DaypickUpdateChannel=beta`。显示版本、包名和更新校验都使用同一个构建号。
 
 发布私钥保存在发布机的 `~/.config/daypick-release/ed25519.key`，请单独加密备份，不要提交或作为附件发布。客户端只内置对应公钥。更换发布机时需要迁移同一把私钥。运行 `make package` 生成本地包无需私钥。运行 `make release` 时缺少密钥会直接失败。运行 `make test-package` 可用临时密钥验证归档、重复打包和签名失败保护。
 

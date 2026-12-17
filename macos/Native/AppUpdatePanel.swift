@@ -158,7 +158,7 @@ struct AppUpdatePanel: View {
     let source = GitHubUpdate(token: token)
     transfer = Task {
       do {
-        guard let current = AppVersion.installed, let next = AppVersion(release.tag),
+        guard let current = AppVersion.installed, let next = AppVersion(release.tag), current.canUpdate(to: next),
           let value = Bundle.main.object(forInfoDictionaryKey: "DaypickUpdatePublicKey") as? String,
           let key = Data(base64Encoded: value) else { throw UpdateIssue.message(L("此客户端缺少更新配置。")) }
         let (zip, signature) = try await source.download(release)

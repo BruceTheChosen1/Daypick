@@ -61,9 +61,9 @@ import SwiftUI
           guard scenePhase == .active, Date().timeIntervalSince1970 - lastAppTagCheck >= 86400,
             let current = AppVersion.installed else { return }
           lastAppTagCheck = Date().timeIntervalSince1970
-          guard let result = try? await GitHubUpdate().latest(allowSSH: false),
+          guard let result = try? await GitHubUpdate().latest(allowSSH: false, includingBeta: current.isBeta),
             !Task.isCancelled, store.panel?.id != "appUpdate" else { return }
-          if let tag = result.tag, let version = AppVersion(tag), version > current {
+          if let tag = result.tag, let version = AppVersion(tag), current.canUpdate(to: version) {
             store.availableAppTag = tag
           }
         }
@@ -98,6 +98,14 @@ import SwiftUI
     .windowToolbarStyle(.unified(showsTitle: false))
     .defaultSize(width: 1180, height: 760)
     .commands {
+      #if !DAYPICK_LIVE
+      CommandGroup(replacing: .appInfo) {
+        Button(L("关于 Daypick")) {
+          let version = AppVersion.installed?.description ?? L("未知")
+          NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: version])
+        }
+      }
+      #endif
       CommandGroup(after: .appInfo) {
         LanguageMenu()
         #if !DAYPICK_LIVE
