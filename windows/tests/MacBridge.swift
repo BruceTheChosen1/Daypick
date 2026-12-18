@@ -15,6 +15,17 @@ import Foundation
     let rows = try catalog.content([id], git: git, password: password)
     _ = try JSONDecoder().decode([Space].self, from: Data(rows.json.utf8))
     var lines = rows.rows
+    if CommandLine.arguments[2] == "archive" {
+      let archived = lines[1]
+      precondition(archived["lineArchivedAt"].integer != nil)
+      precondition(archived["history"].rows.first?["state"].text == "completed")
+      precondition(archived["history"].rows.first?["tasks"].rows.first?["status"].integer == 2)
+      precondition(archived["columns"].rows.last?["icon"].text == "eye")
+      precondition(archived["columnOrder"].rows.first?.integer == archived["columns"].rows.last?["id"].integer)
+      precondition(archived["events"].rows.contains { $0["kind"].text == "移入" })
+      print("Mac verified archive and transferred task")
+      return
+    }
     precondition(lines[0]["branches"].rows.count == 2 && catalog.directory.displayNames["72"] == "雨")
     var branches = lines[0]["branches"].rows
     var tasks = branches[0]["tasks"].rows

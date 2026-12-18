@@ -80,9 +80,9 @@ function names(dir) {
     Object.entries(dir.signatures || {}).filter(([id, name]) => /^[1-9]\d*$/.test(id) && signatureOK(name)),
   )
 }
-async function catalog(repo, pass) {
+async function catalog(repo, pass, knownHead) {
   check(typeof pass === 'string' && pass.trim().length >= 12, '请输入至少 12 个字符的工作区加密口令。')
-  const head = await repo.head()
+  const head = knownHead ?? (await repo.head())
   if (!head) return { head, index: { format: 2, stories: [], order: [] } }
   const raw = await open(await repo.read(head), pass)
   if (!Array.isArray(raw)) return { head, index: validDirectory(raw) }
@@ -138,21 +138,57 @@ async function write(repo, pass, cat, lines, signature) {
   await repo.publish(head, cat.head)
   return { head, index }
 }
-async function synchronize(repo, pass, link, local, canWrite, otherLines = []) {
+async function removeStory(repo, pass, link) {
+  const cat = await catalog(repo, pass)
+  check(!cat.legacy && cat.index.stories.length > 1, '不能删除最后一个共享故事或旧版快照。')
+  const remote = await readStory(repo, pass, cat, link.id)
+  check(same(remote, link.base), '仓库内容已变化，请先同步。')
+  const ids = new Set(remote.map((l) => l.id))
+  const index = validDirectory({
+    ...cat.index,
+    stories: cat.index.stories.filter((s) => s.id !== link.id),
+    order: cat.index.order.filter((i) => !ids.has(i)),
+  })
+  const head = await repo.stage(await seal(index, pass), cat.head)
+  await repo.publish(head, cat.head)
+}
+async function synchronize(
+  repo,
+  pass,
+  link,
+  local,
+  canWrite,
+  otherLines = [],
+  isOwner = false,
+  backup = () => {},
+) {
   const cat = await catalog(repo, pass)
   const remote = await readStory(repo, pass, cat, link.id)
+  const renamed = (line, reference) =>
+    line.name !== reference.name || line.nameChangedAt !== reference.nameChangedAt
+  check(
+    isOwner || local.every((line) => !renamed(line, link.base[0])),
+    '只有仓库所有者能修改共享故事的名称。',
+  )
   const result = merge(link.base, local, remote)
   check(result.every((line) => storyID(line) === link.id))
   check(
-    result.every((line) => line.name === remote[0].name && line.nameChangedAt === remote[0].nameChangedAt),
+    isOwner || result.every((line) => !renamed(line, remote[0])),
     '共享故事名称已变化，请在 Mac 核对后重新同步。',
   )
   validate([...otherLines, ...result])
+  if (!same(local, result)) backup()
   const changed = !same(remote, result)
+  let index = cat.index
   if (changed) {
     check(canWrite, '当前账号没有写入权限，本机修改已保留。')
-    await write(repo, pass, cat, result)
+    index = (await write(repo, pass, cat, result)).index
   }
-  return { lines: result, signatures: names(cat.index), changed }
+  return {
+    lines: result,
+    signatures: names(index),
+    changed,
+    revision: cat.legacy ? null : index.stories.find((a) => a.id === link.id).revision,
+  }
 }
-module.exports = { seal, open, catalog, names, readStory, write, synchronize, validDirectory }
+module.exports = { removeStory, seal, open, catalog, names, readStory, write, synchronize, validDirectory }

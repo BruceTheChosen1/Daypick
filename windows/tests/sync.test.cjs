@@ -241,6 +241,24 @@ test(
     const result = await s.synchronize(repo, pass, { id: l.id, base }, mine, true)
     assert.equal(result.lines[0].branches[0].tasks[0].notes, 'Mac 已更新')
     assert.match(bridge('verify'), /Mac verified/)
+    const line = result.lines[1].id
+    const svc = new Service({ ...m.seed(), lines: result.lines, selected: line }, () => {})
+    await svc.run('column', { name: '复核', icon: 'eye' })
+    const status = svc.state.lines[1].columns.at(-1).id
+    await svc.run('column', { id: status, target: 0 })
+    const { branch: target } = await svc.run('fork', { name: '互通' })
+    await svc.run('edit', {
+      line: l.id,
+      branch: 'main',
+      task: b.tasks[0].id,
+      patch: {},
+      destination: { line, branch: target },
+    })
+    await svc.run('place', { line, branch: target, task: b.tasks[0].id, status })
+    await svc.run('branch', { line, branch: target, action: 'completed', all: true, confirm: true })
+    await svc.run('archiveLine', { line, confirm: true })
+    await s.write(repo, pass, await s.catalog(repo, pass), svc.state.lines)
+    assert.match(bridge('archive'), /Mac verified archive/)
   },
 )
 
@@ -333,4 +351,307 @@ test('private history uses the signed-in handle, never a repository alias, and o
   assert.deepEqual(events().slice(0, -1), history)
   assert.equal(events()[0].author.localName, '历史署名')
   assert.equal(svc.state.links.length, 0)
+})
+
+test('archive requires explicit completion, is immutable and permits an empty story', async () => {
+  const svc = new Service(null, () => {})
+  const line = svc.state.selected,
+    b = svc.state.lines[0].branches[1],
+    task = b.tasks[0]
+  const complete = { line, branch: b.id, action: 'completed', confirm: true }
+  await assert.rejects(svc.run('archiveLine', { line, confirm: true }), /手动/)
+  await assert.rejects(svc.run('branch', complete), /未完成/)
+  await svc.run('branch', { ...complete, all: true })
+  assert.equal(svc.state.lines[0].history[0].tasks[0].status, 2)
+  await assert.rejects(svc.run('edit', { branch: b.id, task: task.id, patch: { title: 'x' } }))
+  await assert.rejects(svc.run('archiveLine', { line, confirm: true }), /手动/)
+  for (const t of svc.state.lines[0].branches[0].tasks)
+    await svc.run('edit', { branch: 'main', task: t.id, patch: { status: 2 } })
+  await svc.run('archiveLine', { line, confirm: true })
+  const archived = structuredClone(svc.state.lines[0])
+  assert.ok(archived.lineArchivedAt)
+  assert.equal(svc.state.lines.length, 1)
+  for (const type of ['fork', 'edit', 'remove', 'place', 'column', 'renameLine'])
+    await assert.rejects(
+      svc.run(type, { line, name: 'x', branch: 'main', patch: { title: 'x', day: m.day() } }),
+      /归档/,
+    )
+  await svc.run('newLine', { name: '接续' })
+  assert.equal(svc.state.selected, svc.state.lines[1].id)
+  assert.deepEqual(svc.state.lines[0], archived)
+})
+test('column identity, ordering and cross-line moves preserve history, ownership and extension fields', async () => {
+  const svc = new Service(null, () => {})
+  const line = svc.state.selected
+  const task = svc.state.lines[0].branches[0].tasks[0]
+  task.extra = { v: 7 }
+  await svc.run('column', { name: '审核', icon: 'eye' })
+  const status = svc.state.lines[0].columns[3].id
+  await svc.run('column', { id: status, target: 0 })
+  await svc.run('column', { id: 2, name: '结束', icon: 'flag' })
+  assert.deepEqual(svc.state.lines[0].columnOrder, [status, 0, 1, 2])
+  await svc.run('place', { branch: 'main', task: task.id, status })
+  await svc.run('newLine', { name: '第二条' })
+  const dest = svc.state.selected
+  const { branch } = await svc.run('fork', { name: '验收' })
+  const before = structuredClone(svc.state.lines)
+  const move = { line, branch: 'main', task: task.id, patch: {}, destination: { line: dest, branch } }
+  await svc.run('edit', move)
+  const [source, target] = svc.state.lines
+  assert.equal(source.events.at(-1).kind, '移出')
+  assert.equal(target.events.at(-1).kind, '移入')
+  assert.equal(target.columns[3].id, status)
+  assert.equal(target.branches[1].tasks[0].createdAt, task.createdAt)
+  assert.deepEqual(target.branches[1].tasks[0].extra, { v: 7 })
+  const remote = structuredClone(before),
+    b = remote[0].branches[0]
+  m.edit(remote[0], b, b.tasks[0], { notes: '独立改动' })
+  const result = m.merge(before, svc.state.lines, remote)
+  assert.equal(result[1].branches[1].tasks[0].notes, '独立改动')
+  assert.equal(
+    result[0].branches[0].tasks.some((t) => t.id === task.id),
+    false,
+  )
+  await svc.run('newStory', { name: '独立' })
+  await assert.rejects(
+    svc.run('edit', {
+      ...move,
+      line: dest,
+      branch,
+      destination: { line: svc.state.selected, branch: 'main' },
+    }),
+  )
+})
+test('tags affect active originals only, branch moves and merges keep snapshots', async () => {
+  const svc = new Service(null, () => {})
+  const l = svc.state.lines[0],
+    t = l.branches[0].tasks[0]
+  const { branch } = await svc.run('fork', { name: '衍生', parent: t.id })
+  const params = { branch, line: l.id }
+  await svc.run('branch', { ...params, action: 'rename', name: '重命名' })
+  const tag = t.tags[0]
+  await svc.run('tag', { id: tag.name, count: 1, tag: { name: '新标签', color: 'teal' } })
+  const current = svc.state.lines[0]
+  assert.equal(current.branches[0].tasks[0].tags[0].name, '新标签')
+  assert.deepEqual(current.branches.at(-1).base[0].tags, t.tags)
+  assert.deepEqual(current.branches.at(-1).tasks[0].tags, t.tags)
+  assert.deepEqual(current.events.find((e) => e.task?.id === t.id).task.tags, t.tags)
+  await svc.run('edit', { branch, patch: { title: '合并任务', day: m.day() } })
+  const preview = await svc.run('branch', { ...params, action: 'preview' })
+  assert.equal(preview.changes.length, 1)
+  await svc.run('newLine', { name: '目标' })
+  const target = svc.state.selected
+  await svc.run('branch', { ...params, action: 'move', target })
+  await svc.run('branch', { line: target, branch, action: 'merge', confirm: true })
+  const other = svc.state.lines[1]
+  assert.equal(other.branches[0].tasks[0].title, '合并任务')
+  assert.equal(other.history[0].count, 1)
+  assert.equal(other.events.at(-1).source, branch)
+})
+test('encrypted group timestamps resolve competing edits, ties and deletion', () => {
+  const base = m.seed().lines,
+    left = structuredClone(base),
+    right = structuredClone(base)
+  const id = base[0].branches[0].tasks[0].id
+  for (const [version, stamp] of [
+    [left, 300],
+    [right, 200],
+  ]) {
+    const b = version[0].branches[0]
+    m.edit(version[0], b, b.tasks[0], { title: String(stamp), due: stamp })
+    Object.assign(b.taskEdits[id], { title: stamp, deadline: 100 })
+  }
+  const result = m.merge(base, left, right)[0].branches[0].tasks[0]
+  assert.equal(result.title, '300')
+  assert.equal(result.due, 200)
+  const b = right[0].branches[0]
+  b.tasks.shift()
+  b.taskEdits[id] = { removed: 299 }
+  assert.equal(m.merge(base, left, right)[0].branches[0].tasks[0].title, '300')
+  b.taskEdits[id].removed = 301
+  assert.ok(!m.merge(base, left, right)[0].branches[0].tasks.some((t) => t.id === id))
+})
+test('quick entry parses Mac shortcuts and rejects malformed times', () => {
+  const { quick } = require('../app/planner.js')
+  assert.deepEqual(quick('提交 明天 8：15 高 // 补充', '2024-02-28'), {
+    title: '提交',
+    day: '2024-02-29',
+    due: 495,
+    priority: 0,
+    notes: '补充',
+  })
+  assert.throws(() => quick('提交 25:01', '2025-01-01'))
+  assert.throws(() => quick('提交 2/29', '2025-01-01'))
+})
+
+test('polling checks only the directory, isolates invitations and does not upload or apply edits', async (t) => {
+  const { repo, transport, calls } = fixture(t)
+  const state = m.seed()
+  const id = state.selected
+  let cat = await s.write(repo, pass, await s.catalog(repo, pass), state.lines)
+  state.account = { token: 'fixture', user: { id: 72, login: 'anna' } }
+  state.repos = [{ name: 'demo/test', id: 81, owner: 72, pass }]
+  state.links = [
+    {
+      id,
+      repo: 'demo/test',
+      base: structuredClone(state.lines),
+      revision: cat.index.stories[0].revision,
+      last: 1,
+    },
+  ]
+  const svc = new Service(
+    state,
+    () => {},
+    'app',
+    async (url, init) =>
+      url.includes('/user/repository_invitations')
+        ? answer([{ id: 8, repository: { full_name: 'sample/team' } }])
+        : transport(url, init),
+  )
+  cat = await s.write(repo, pass, cat, [m.line('不参与的故事')])
+  calls.length = 0
+  assert.deepEqual(await svc.run('incoming'), { invitations: 1, incoming: [] })
+  assert.equal(calls.filter(([, p]) => p.startsWith('/git/blobs/')).length, 1)
+  calls.length = 0
+  await svc.run('incoming')
+  assert.deepEqual(calls, [['GET', '/git/ref/heads/daypick-sync']])
+  const remote = structuredClone(state.lines)
+  remote[0].branches[0].tasks[0].title = '来自其他设备'
+  await s.write(repo, pass, cat, remote)
+  calls.length = 0
+  assert.deepEqual(await svc.run('incoming'), { invitations: 1, incoming: [id] })
+  assert.ok(calls.every(([method]) => method === 'GET'))
+  assert.equal(calls.filter(([, p]) => p.startsWith('/git/blobs/')).length, 1)
+  assert.notDeepEqual(svc.state.lines, remote)
+  await svc.run('sync', { repo: 'demo/test', story: id })
+  assert.deepEqual(await svc.run('incoming'), { invitations: 1, incoming: [] })
+  assert.deepEqual(svc.state.lines, remote)
+  await svc.run('leaveStory', { confirm: true })
+  assert.deepEqual(await svc.run('incoming'), { invitations: 1, incoming: [] })
+})
+test('shared story ownership is checked on commands and again at publication', async (t) => {
+  const { transport, head, repo } = fixture(t)
+  const state = m.seed(),
+    user = { id: 72, login: 'anna' }
+  state.account = { user, token: 'fixture' }
+  let owner = { id: 73, login: 'demo' }
+  const svc = new Service(
+    state,
+    () => {},
+    'app',
+    async (url, init) => {
+      const response = await transport(url, init)
+      if (url.endsWith('/repos/demo/test')) return answer({ ...(await response.json()), owner })
+      return response
+    },
+  )
+  const params = { repo: 'demo/test', confirm: true }
+  await svc.run('connect', { ...params, pass, repeat: pass })
+  await svc.run('publish', { ...params, head: '' })
+  const story = svc.state.selected
+  const old = head()
+  await assert.rejects(svc.run('renameStory', { name: '其他名称' }), /所有者/)
+  await assert.rejects(svc.run('deleteStory', params), /所有者/)
+  owner = user
+  await assert.rejects(svc.run('deleteStory', params), /最后/)
+  await svc.run('renameStory', { name: '其他名称' })
+  owner = { id: 73, login: 'demo' }
+  await assert.rejects(svc.run('sync', { ...params, story }), /所有者/)
+  assert.equal(head(), old)
+  owner = user
+  await svc.run('sync', { ...params, story })
+  assert.equal((await s.catalog(repo, pass)).index.stories[0].name, '其他名称')
+  const second = m.line('保留')
+  await s.write(repo, pass, await s.catalog(repo, pass), [second])
+  await svc.run('deleteStory', params)
+  assert.deepEqual(
+    (await s.catalog(repo, pass)).index.stories.map((s) => s.id),
+    [second.id],
+  )
+})
+
+test('concurrent edits block an unseen archive, and a rename follows new sibling lines', () => {
+  const base = [m.line('原始故事')]
+  m.edit(base[0], base[0].branches[0], null, { title: '归档时已完成', day: m.day(), status: 2 })
+  const l = structuredClone(base),
+    r = structuredClone(base)
+  l[0].lineArchivedAt = Date.now()
+  const b = r[0].branches[0]
+  m.edit(r[0], b, b.tasks[0], { notes: '并发编辑' })
+  assert.throws(() => m.merge(base, l, r), /保留/)
+  assert.throws(() => m.merge(base, r, l), /保留/)
+  const renamed = structuredClone(base)
+  Object.assign(renamed[0], { name: '新名称', nameChangedAt: Date.now() })
+  r.push(m.line(r[0].name, r[0].id, '新增主线'))
+  assert.deepEqual(
+    m.merge(base, r, renamed).map((l) => l.name),
+    ['新名称', '新名称'],
+  )
+  assert.equal(r[1].name, '原始故事')
+})
+
+test('joining selected stories is atomic and never publishes a local draft', async (t) => {
+  const { repo, transport, calls } = fixture(t)
+  const first = m.line('甲'),
+    second = m.line('乙'),
+    other = m.line('丙')
+  let cat = await s.catalog(repo, pass)
+  for (const line of [first, second, other]) cat = await s.write(repo, pass, cat, [line])
+  const state = m.seed()
+  state.account = { user: { id: 72, login: 'anna' }, token: 'fixture' }
+  const svc = new Service(state, () => {}, 'app', transport)
+  const name = 'demo/test'
+  await svc.run('connect', { repo: name, pass })
+  const params = { repo: name, head: cat.head, confirm: true }
+  calls.length = 0
+  await assert.rejects(svc.run('join', { ...params, ids: [first.id, 'missing'] }))
+  assert.deepEqual(svc.state.lines, state.lines)
+  assert.deepEqual(svc.state.links, [])
+  await svc.run('join', { ...params, ids: [second.id, first.id] })
+  assert.equal(svc.state.selected, second.id)
+  assert.deepEqual(
+    svc.state.links.map((k) => k.id),
+    [second.id, first.id],
+  )
+  assert.deepEqual(svc.state.lines, [...state.lines, second, first])
+  assert.ok(calls.every(([method, url]) => method === 'GET' && !url.includes(cat.index.stories[2].revision)))
+})
+test('undo restores the most recent local edit only, never an archive or a synced change', async () => {
+  const svc = new Service(null, () => {})
+  const l = svc.state.lines[0],
+    b = l.branches[0],
+    t = b.tasks[0]
+  const prev = structuredClone(svc.state)
+  const removed = await svc.run('remove', { branch: b.id, task: t.id, confirm: true })
+  await assert.rejects(svc.run('undo', { token: 'stale' }))
+  await svc.run('undo', { token: removed.undo })
+  assert.deepEqual(svc.state, prev)
+  await assert.rejects(svc.run('undo', { token: removed.undo }))
+  await svc.run('newLine', { name: '待归档' })
+  const change = await svc.run('renameLine', { name: '归档' })
+  const archived = await svc.run('archiveLine', { confirm: true })
+  assert.equal(archived.undo, undefined)
+  await assert.rejects(svc.run('undo', { token: change.undo }))
+})
+test('sent invitation withdrawal verifies live admin access and login', async () => {
+  let admin = true
+  const calls = []
+  const api = new GitHub('fixture', async (url, init) => {
+    const path = new URL(url).pathname
+    if (init.method !== 'GET') {
+      calls.push([init.method, path])
+      return answer(null, 204)
+    }
+    if (path.endsWith('/invitations')) return answer([{ id: 99, invitee: { id: 28, login: 'fern' } }])
+    return answer({ id: 12, full_name: 'team/code', permissions: { admin, push: true } })
+  })
+  const repo = api.repo('team/code')
+  await assert.rejects(repo.revoke(99, 'notfern', 12))
+  admin = false
+  await assert.rejects(repo.revoke(99, 'fern', 12))
+  assert.deepEqual(calls, [])
+  admin = true
+  await repo.revoke(99, 'fern', 12)
+  assert.deepEqual(calls, [['DELETE', '/repos/team/code/invitations/99']])
 })
