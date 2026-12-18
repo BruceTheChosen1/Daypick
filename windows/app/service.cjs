@@ -1,5 +1,6 @@
 'use strict'
 const m = require('./model.cjs')
+const commands = require('./commands.cjs')
 const sync = require('./sync.cjs')
 const { DeviceLogin, GitHub, repoName, person } = require('./github.cjs')
 const { check, storyID } = m
@@ -12,14 +13,63 @@ const view = (s) => ({
   links: s.links.map(({ id, repo, dirty, last }) => ({ id, repo, dirty, last })),
 })
 class Service {
-  constructor(data, save, clientId, transport) {
-    this.state = data || m.seed()
+  constructor(data, save, clientId, transport, backup = () => {}, translate = (s) => s) {
+    this.state = data || m.seed(translate)
     this.save = save
+    this.backup = backup
+    this.translate = translate
+    this.heads = new Map()
     this.clientId = clientId
     this.transport = transport
     this.queue = Promise.resolve()
   }
+  // This read-only check never queues an upload or replaces the visible workspace.
+  async incoming() {
+    const s = this.state
+    if (!s.account) return {}
+    const client = new GitHub(s.account.token, this.transport)
+    const incoming = []
+    const invites = client.invitations().then(
+      (list) => list.length,
+      () => undefined,
+    )
+    for (const r of s.repos) {
+      const links = s.links.filter((k) => k.repo === r.name)
+      if (!links.length || r.owner !== s.account.user.id) continue
+      const repo = client.repo(r.name)
+      const key = JSON.stringify([r.owner, r.id])
+      let cached = this.heads.get(key)
+      try {
+        const head = await repo.head()
+        if (!head) continue
+        const scope = JSON.stringify(links.map((k) => [k.id, k.revision, k.last]))
+        if (cached?.head !== head || cached.scope !== scope) {
+          check((await repo.info()).id === r.id)
+          const cat = await sync.catalog(repo, r.pass, head)
+          const ids = []
+          for (const k of links) {
+            const entry = cat.index.stories.find((a) => a.id === k.id)
+            if (!entry) continue
+            const changed =
+              k.revision && !cat.legacy
+                ? entry.revision !== k.revision
+                : !m.same(await sync.readStory(repo, r.pass, cat, k.id), k.base)
+            if (changed) ids.push(k.id)
+          }
+          cached = { head, scope, ids }
+          this.heads.set(key, cached)
+        }
+      } catch {
+        /* Preserve verified badges on transient errors. */
+      }
+      incoming.push(...(cached?.ids || []).filter((id) => links.some((k) => k.id === id)))
+    }
+    const invitations = await invites
+    if (this.state !== s) return {}
+    return { incoming, invitations }
+  }
   run(type, p = {}) {
+    if (type === 'incoming') return this.incoming()
     const op = this.queue.then(() => this.perform(type, p))
     this.queue = op.catch(() => {})
     return op
@@ -28,8 +78,13 @@ class Service {
     const s = structuredClone(this.state)
     const save = (extra = {}) => {
       m.validate(s.lines)
+      const selectedLine = s.lines.find((a) => a.id === s.selected)
+      if (selectedLine?.lineArchivedAt)
+        s.selected =
+          s.lines.find((a) => storyID(a) === storyID(selectedLine) && !a.lineArchivedAt)?.id || s.selected
       this.save(s)
       this.state = s
+      if (!['select', 'theme', 'people', 'catalog'].includes(type)) this.undo = null
       return { data: view(s), ...extra }
     }
     const user = s.account?.user
@@ -50,13 +105,40 @@ class Service {
       Object.assign(r, info)
       return repo
     }
+    const requireOwner = async () => {
+      const r = s.repos.find((r) => r.name === linked?.repo)
+      const repo = await verify(r)
+      check(r.write && r.repositoryOwner?.id === user.id, '只有仓库所有者能修改或删除共享故事。')
+      return { repo, r }
+    }
     const mark = () => {
       if (linked) linked.dirty = true
-      return save({ edited: linked?.id })
+      const previous = this.state
+      const result = save({ edited: linked?.id })
+      if (['remove', 'place', 'column', 'tag', 'fork', 'renameLine', 'branch', 'edit'].includes(type)) {
+        const token = require('node:crypto').randomUUID()
+        this.undo = {
+          token,
+          id,
+          lines: previous.lines,
+          selected: previous.selected,
+          dirty: previous.links.find((a) => a.id === id)?.dirty,
+        }
+        result.undo = token
+      }
+      return result
     }
     switch (type) {
       case 'state':
         return { data: view(s) }
+      case 'undo': {
+        const undo = this.undo
+        check(undo && undo.id === id && p.token === undo.token, '操作已变化，无法撤销。')
+        s.lines = undo.lines
+        s.selected = undo.selected
+        if (linked) linked.dirty = undo.dirty
+        return save({ edited: linked?.dirty ? linked.id : undefined })
+      }
       case 'theme':
         s.theme = s.theme === 'dark' ? 'light' : 'dark'
         return save()
@@ -69,22 +151,95 @@ class Service {
         const add = type === 'newLine'
         const name = p.name.trim()
         if (add) check(!local.some((a) => (a.lineName || '默认主线') === name), '主线名称已存在。')
+        else check(!s.lines.some((a) => a.name === name), '故事名称已存在。')
         const a = add ? m.line(l.name, id, name) : m.line(name)
         if (add && l.nameChangedAt !== undefined) a.nameChangedAt = l.nameChangedAt
         s.lines.push(a)
         s.selected = a.id
         return add ? mark() : save()
       }
+      case 'renameStory': {
+        if (linked) await requireOwner()
+        const name = p.name.trim()
+        check(
+          m.text(name) && !s.lines.some((a) => storyID(a) !== id && a.name === name),
+          '故事名称为空或已存在。',
+        )
+        const nameChangedAt = Date.now()
+        for (const a of local) Object.assign(a, { name, nameChangedAt })
+        return mark()
+      }
+      case 'deleteStory':
+      case 'leaveStory': {
+        check(p.confirm === true && (type !== 'leaveStory' || linked))
+        if (linked && type === 'deleteStory') {
+          check(p.repo === linked.repo && !linked.dirty, '请核对仓库并先同步待提交修改。')
+          const { repo, r } = await requireOwner()
+          this.backup(s.lines)
+          await sync.removeStory(repo, r.pass, linked)
+        } else if (linked) this.backup(s.lines)
+        s.links = s.links.filter((a) => a.id !== id)
+        s.lines = s.lines.filter((a) => storyID(a) !== id)
+        if (!s.lines.length) s.lines.push(m.line(this.translate('我的故事')))
+        if (!s.lines.some((a) => a.id === s.selected)) s.selected = s.lines[0].id
+        return save()
+      }
+      case 'renameLine':
+        commands.active(l)
+        check(m.text(p.name), '名称不能为空。')
+        l.lineName = p.name.trim()
+        l.lineNameChangedAt = Date.now()
+        return mark()
+      case 'archiveLine':
+        commands.active(l)
+        check(
+          p.confirm === true && l.branches.length === 1 && l.branches[0].tasks.every((t) => t.status === 2),
+          '请先手动完成全部支线和任务。',
+        )
+        l.lineArchivedAt = Date.now()
+        return mark()
+      case 'column':
+        commands.column(l, p)
+        return mark()
+      case 'tag':
+        commands.tag(local, p, user)
+        return mark()
+      case 'branch': {
+        const b = l.branches.find((a) => a.id === p.branch)
+        if (p.action === 'preview') {
+          check(b && b.id !== 'main')
+          return { changes: commands.changes(l, b) }
+        }
+        commands.branch(l, b, local, p, user)
+        if (p.action === 'move' && s.selected === l.id && p.selected === b.id) s.selected = p.target
+        return mark()
+      }
       case 'fork': {
+        commands.active(l)
+        commands.pin(l)
+        const slots = new Set(
+          local.flatMap((a) => [...a.branches, ...a.history].map((b, i) => b.colorSlot ?? i)),
+        )
         const branch = m.fork(l, p.name.trim(), user, p.parent)
+        let slot = 1
+        while (slots.has(slot)) slot++
+        branch.colorSlot = slot
+        s.selected = l.id
         return { ...mark(), branch: branch.id }
       }
+      case 'place':
       case 'edit':
       case 'remove': {
+        commands.active(l)
         const b = l.branches.find((b) => b.id === p.branch)
         check(b, '支线不存在。')
         const t = b.tasks.find((t) => t.id === p.task)
         if (p.task) check(t && !b.base?.some((x) => x.id === t.id), '任务不可编辑。')
+        if (type === 'place') {
+          check(t)
+          commands.place(l, b, t, p, user)
+          return mark()
+        }
         if (type === 'remove') {
           check(t && p.confirm === true)
           b.tasks.splice(b.tasks.indexOf(t), 1)
@@ -110,7 +265,20 @@ class Service {
             p.patch.assignee = chosen[0] ? person(chosen[0]) : null
             p.patch.additionalAssignees = chosen.length > 1 ? chosen.slice(1).map(person) : null
           }
-          if (m.edit(l, b, t, p.patch, user) === t) return { data: view(s) }
+          if (!t && p.destination) {
+            const target = commands.active(local.find((a) => a.id === p.destination.line))
+            const dest = target.branches.find((v) => v.id === p.destination.branch)
+            check(dest, '所选支线已不存在。')
+            if (target !== l) commands.include(l, target, new Set([p.patch.status]))
+            m.edit(target, dest, null, p.patch, user)
+            s.selected = target.id
+            return mark()
+          }
+          const updated = m.edit(l, b, t, p.patch, user)
+          if (p.destination && (p.destination.line !== l.id || p.destination.branch !== b.id)) {
+            commands.transfer(l, b, updated, local, p.destination, user)
+            if (l.id === s.selected) s.selected = p.destination.line
+          } else if (updated === t) return { data: view(s) }
         }
         return mark()
       }
@@ -134,9 +302,10 @@ class Service {
         check(p.confirm)
         check(!s.links.some((i) => i.dirty), '存在未同步修改，请先同步或断开连接保留本地副本。')
         s.lines = s.lines.filter((line) => !s.links.some((k) => k.id === storyID(line)))
-        if (!s.lines.length) s.lines = [m.line('我的故事')]
+        if (!s.lines.length) s.lines = [m.line(this.translate('我的故事'))]
         s.repos = []
         s.links = []
+        this.heads.clear()
         s.account = null
         s.selected = s.lines[0].id
         return save()
@@ -161,6 +330,7 @@ class Service {
       case 'disconnect':
         check(connection && p.confirm)
         s.links = s.links.filter((k) => k.repo !== requested)
+        this.heads.clear()
         s.repos = s.repos.filter((k) => k.name !== requested)
         return save()
       case 'catalog': {
@@ -179,36 +349,50 @@ class Service {
         const repo = await verify(connection),
           cat = await sync.catalog(repo, connection.pass)
         check(cat.head === p.head, '仓库已更新，请重新选择故事。')
-        const join = type === 'join',
-          target = join ? p.id : id
-        check(!s.links.some((k) => k.id === target), '故事已关联。')
-        let lines
-        if (join) {
-          lines = await sync.readStory(repo, connection.pass, cat, target)
-          const match = s.lines.filter((a) => storyID(a) === target)
-          if (match.length) check(m.same(match, lines), '同一编号的本机故事与仓库内容不同，已保留两边内容。')
-          else {
+        const join = type === 'join'
+        const targets = join ? (p.ids ?? [p.id]) : [id]
+        check(
+          Array.isArray(targets) &&
+            targets.length &&
+            targets.every(m.text) &&
+            new Set(targets).size === targets.length,
+        )
+        for (const target of targets) {
+          check(!s.links.some((k) => k.id === target), '故事已关联。')
+          let lines,
+            index = cat.index
+          if (join) {
+            lines = await sync.readStory(repo, connection.pass, cat, target)
+            const match = s.lines.filter((a) => storyID(a) === target)
+            if (match.length)
+              check(m.same(match, lines), '同一编号的本机故事与仓库内容不同，已保留两边内容。')
+            else {
+              check(
+                !s.lines.some((a) =>
+                  lines.some((b) => b.id === a.id || storyID(b) === a.id || b.id === storyID(a)),
+                ),
+                '故事编号冲突。',
+              )
+              s.lines.push(...lines)
+            }
+            if (target === targets[0]) s.selected = lines[0].id
+          } else {
             check(
-              !s.lines.some((a) =>
-                lines.some((b) => b.id === a.id || storyID(b) === a.id || b.id === storyID(a)),
-              ),
-              '故事编号冲突。',
+              connection.write && !cat.index.stories.some((a) => a.id === id),
+              '仓库不可写或故事编号重复。',
             )
-            s.lines.push(...lines)
+            lines = local
+            index = (await sync.write(repo, connection.pass, cat, lines)).index
           }
-          s.selected = lines[0].id
-        } else {
-          check(connection.write && !cat.index.stories.some((a) => a.id === id), '仓库不可写或故事编号重复。')
-          lines = local
-          await sync.write(repo, connection.pass, cat, lines)
+          s.links.push({
+            id: target,
+            repo: requested,
+            base: structuredClone(lines),
+            revision: cat.legacy ? null : index.stories.find((a) => a.id === target).revision,
+            dirty: false,
+            last: Date.now(),
+          })
         }
-        s.links.push({
-          id: target,
-          repo: requested,
-          base: structuredClone(lines),
-          dirty: false,
-          last: Date.now(),
-        })
         connection.signatures = sync.names(cat.index)
         return save()
       }
@@ -216,12 +400,26 @@ class Service {
         check(linked && linked.id === p.story && linked.repo === requested, '关联已变化，请重新选择。')
         const repo = await verify(connection)
         const keep = s.lines.filter((a) => storyID(a) !== id)
-        const result = await sync.synchronize(repo, connection.pass, linked, local, connection.write, keep)
+        const result = await sync.synchronize(
+          repo,
+          connection.pass,
+          linked,
+          local,
+          connection.write,
+          keep,
+          connection.repositoryOwner?.id === user.id,
+          () => this.backup(s.lines),
+        )
         keep.splice(s.lines.indexOf(local[0]), 0, ...result.lines)
         s.lines = keep
         if (!keep.some((a) => a.id === s.selected)) s.selected = result.lines[0].id
         connection.signatures = result.signatures
-        Object.assign(linked, { base: structuredClone(result.lines), last: Date.now(), dirty: false })
+        Object.assign(linked, {
+          base: structuredClone(result.lines),
+          revision: result.revision,
+          last: Date.now(),
+          dirty: false,
+        })
         return save()
       }
       case 'people': {
@@ -231,6 +429,15 @@ class Service {
           connection.signatures = sync.names((await sync.catalog(repo, connection.pass)).index)
         return save({ people })
       }
+      case 'sent': {
+        const repo = await verify(connection)
+        check(connection.admin && connection.write, '仅仓库管理员可以查看已发邀请。')
+        return { items: await repo.pending() }
+      }
+      case 'revoke':
+        check(p.confirm === true)
+        await (await verify(connection)).revoke(p.id, p.login, connection.id)
+        return {}
       case 'invite':
         check(p.confirm)
         await (await verify(connection)).invite(p.login.trim(), connection.id)

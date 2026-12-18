@@ -321,7 +321,7 @@ h3 {
 }
 h1 {
   font-size: 25px;
-  max-width: 360px;
+  max-width: 100%;
   text-overflow: ellipsis;
   white-space: nowrap;
   overflow: hidden;
@@ -380,10 +380,10 @@ form section {
   mask-image: linear-gradient(to right, transparent, #000 4px, #000 calc(100% - 4px), transparent);
 }
 .column {
-  flex: 1 0 233px;
+  flex: 0 0 256px;
   border-radius: 17px;
   background: var(--col);
-  padding: 8px 9px;
+  padding: 8px 10px;
 }
 .column.over {
   box-shadow: inset 0 0 0 2px var(--brand);
@@ -430,11 +430,11 @@ form section {
 }
 .cards {
   overflow: auto;
-  padding: 6px 2px 12px;
+  padding: 8px 0 12px;
   flex: 1;
 }
 .card {
-  border: 1px solid transparent;
+  border: 0;
   background: linear-gradient(
     125deg,
     color-mix(in srgb, var(--status, var(--brand)) 9%, var(--card)),
@@ -447,7 +447,7 @@ form section {
   cursor: pointer;
 }
 .card:hover {
-  border-color: color-mix(in srgb, var(--brand) 60%, var(--line));
+  filter: brightness(0.975);
 }
 .card > div {
   align-items: flex-start;
@@ -655,41 +655,6 @@ footer small {
   background: var(--priority);
   margin-right: 5px;
 }
-.grid > * {
-  padding: 10px;
-}
-.grid b {
-  color: var(--sub);
-  font-size: 13px;
-}
-.grid strong {
-  margin-top: 18px;
-  overflow-wrap: anywhere;
-}
-.track {
-  min-height: 95px;
-  position: relative;
-  padding-top: 50px;
-}
-.track:before {
-  content: '';
-  position: absolute;
-  top: 36px;
-  left: 0;
-  width: 100%;
-  height: 2px;
-  background: var(--tone, var(--brand));
-}
-.track i {
-  position: absolute;
-  top: 31px;
-  left: 17px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--tone, var(--brand));
-  box-shadow: 0 0 0 3px var(--card);
-}
 .heat {
   grid-template-rows: repeat(7, 1fr);
   grid-auto-flow: column;
@@ -719,7 +684,7 @@ footer small {
   outline: 2px solid var(--brand);
 }
 .results {
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fill, minmax(214px, 1fr));
   gap: 12px;
 }
 dialog {
@@ -830,13 +795,12 @@ form p {
 #toast {
   margin: 0;
   border: 0;
-  top: auto;
-  right: auto;
+  top: 20px;
+  right: 22px;
   position: fixed;
   pointer-events: none;
-  bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
+  bottom: auto;
+  left: auto;
   color: var(--card);
   background: var(--fg);
   border-radius: 12px;
@@ -859,4 +823,460 @@ body.busy button {
 ::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, var(--sub) 25%, transparent);
   border-radius: 4px;
+}
+.treeItem {
+  position: relative;
+}
+.treeItem > .icon {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  opacity: 0;
+}
+.treeItem:is(:hover, :focus-within) > .icon {
+  opacity: 1;
+}
+.treeItem:is(:hover, :focus-within) small {
+  visibility: hidden;
+}
+summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--sub);
+  padding: 10px;
+}
+.tree .row {
+  width: 100%;
+  margin-bottom: 4px;
+  padding: 9px;
+  font-size: 13px;
+}
+.pair > .row {
+  flex: 1;
+  min-width: 0;
+}
+.empty {
+  margin: auto;
+  text-align: center;
+}
+.empty button {
+  margin: auto;
+}
+.title {
+  flex-shrink: 0;
+  padding: 16px 0;
+}
+.title > button,
+.title > select {
+  flex: none;
+}
+.title h1 {
+  font-size: 21px;
+}
+.title h1 small {
+  font-size: 12px;
+}
+.title .search {
+  min-width: 88px;
+}
+.title > div:first-child {
+  flex: 1;
+}
+#inspector {
+  margin: 12px 12px 12px 0;
+  width: 274px;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--side);
+  border-radius: 19px;
+  box-shadow: var(--shadow);
+}
+.inspecting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.inspecting .workspace {
+  padding-inline: 15px;
+}
+.inspecting .title .primary {
+  display: none;
+}
+@media (max-width: 1170px) {
+  .inspecting #shell {
+    grid-template-columns: 1fr;
+  }
+  .inspecting aside {
+    display: none;
+  }
+}
+#inspector form {
+  max-height: calc(100vh - 24px);
+}
+#inspector section {
+  padding: 10px 15px 20px;
+}
+#inspector .pair {
+  flex-wrap: wrap;
+}
+#inspector .pair label {
+  min-width: 92px;
+}
+#inspector input,
+#inspector select,
+#inspector textarea {
+  font-size: 13px;
+  padding: 7px;
+}
+#inspector label:has([name='day']),
+#inspector label:has([name='destination']) {
+  flex-basis: 100%;
+}
+#inspector #tag {
+  flex-basis: 100%;
+}
+#inspector h2 {
+  font-size: 16px;
+  padding: 12px 15px 0;
+}
+.notes {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.heading {
+  padding: 4px;
+  cursor: grab;
+  flex: 1;
+  font-size: 14px;
+  font-weight: 600;
+}
+.heading span:last-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.coltitle {
+  cursor: grab;
+  padding: 0 4px 5px 0;
+}
+.column > .plus {
+  padding: 6px;
+  background: color-mix(in srgb, var(--card) 65%, transparent);
+}
+.column > .plus:hover,
+.newColumn:hover {
+  background: var(--card);
+  color: var(--orange);
+}
+.newColumn {
+  flex: 0 0 256px;
+  align-self: flex-start;
+  background: var(--col);
+  padding: 14px;
+  border-radius: 16px;
+  color: var(--sub);
+}
+.s0 {
+  --status: var(--yellow);
+}
+.s1 {
+  --status: var(--blue);
+}
+.s2 {
+  --status: var(--green);
+}
+.statusIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  font-size: 18px;
+  background: color-mix(in srgb, var(--status, var(--brand)) 15%, var(--card));
+  color: var(--status, var(--brand));
+  border-radius: 8px;
+}
+.statusIcon svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2.4;
+}
+.card b {
+  font-size: 13px;
+}
+.dark .card:hover {
+  filter: brightness(1.08);
+}
+.card.selected {
+  box-shadow:
+    inset 3px 0 var(--status, var(--brand)),
+    var(--shadow);
+  background: linear-gradient(
+    120deg,
+    color-mix(in srgb, var(--status, var(--brand)) 23%, var(--card)),
+    var(--card)
+  );
+}
+.card.before {
+  transform: translateY(14px);
+}
+.card.before ~ .card {
+  transform: translateY(12px);
+}
+.card {
+  transition: transform 0.16s ease-out;
+}
+.agenda {
+  display: flex;
+  flex-direction: column;
+  padding: 14px;
+  min-width: 0;
+}
+.agenda h2 {
+  font-size: 15px;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.agenda nav button {
+  padding: 5px 10px;
+}
+.calendar {
+  overflow: auto;
+  min-height: 0;
+  border-radius: 10px;
+  flex: 1;
+}
+.calendar strong {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--soft);
+  padding: 9px 0;
+}
+.calendar.monthly {
+  grid-template-rows: 36px repeat(6, minmax(90px, auto));
+}
+.calendar.weekly {
+  grid-template-columns: 48px repeat(7, minmax(0, 1fr));
+}
+.calendar.daily {
+  grid-template-columns: 48px minmax(0, 1fr);
+}
+.calendar:not(.monthly) .date {
+  min-height: 48px;
+  position: relative;
+}
+.calendar small {
+  background: var(--card);
+  padding-top: 8px;
+  text-align: center;
+}
+.date {
+  min-width: 0;
+}
+.date.over {
+  background: var(--on);
+}
+.date .hourAdd {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  justify-content: center;
+}
+.date .hourAdd:hover {
+  opacity: 1;
+}
+.taskmini {
+  background: color-mix(in srgb, var(--status, var(--brand)) 14%, var(--card));
+  position: relative;
+  cursor: grab;
+}
+.heat {
+  grid-auto-columns: minmax(6px, 1fr);
+  gap: clamp(1px, 0.22vw, 4px);
+  margin: 15px 0;
+}
+.heat .cell {
+  width: 100%;
+}
+.surface h3 {
+  margin: 18px 0 8px;
+}
+.timeline {
+  min-width: 0;
+  padding: 15px;
+}
+.grid {
+  display: block;
+  position: relative;
+  margin: 18px auto 40px;
+}
+.grid > small {
+  position: absolute;
+  top: 0;
+  text-align: center;
+}
+.tracks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  stroke-width: 3;
+}
+.tracks path {
+  stroke: var(--tone, var(--brand));
+}
+.past {
+  --tone: var(--sub);
+}
+.point {
+  position: absolute;
+  transform: translate(-50%, -50%);
+}
+.point button {
+  padding: 3px;
+  background: var(--card);
+}
+.preview {
+  display: none;
+  position: absolute;
+  top: 34px;
+  left: -75px;
+  width: 205px;
+  padding: 13px;
+  background: var(--card);
+  box-shadow: 0 8px 30px #0002;
+  border-radius: 14px;
+  pointer-events: none;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  max-height: 225px;
+  overflow: hidden;
+}
+.point:is(:hover, :focus-within) {
+  z-index: 2;
+}
+.point:is(:hover, :focus-within) .preview {
+  display: block;
+}
+.legend {
+  display: flex;
+  gap: 20px;
+  overflow: auto;
+  position: sticky;
+  left: 0;
+  font-size: 12px;
+  padding: 8px;
+}
+.legend span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+[hidden] {
+  display: none !important;
+}
+.badge {
+  position: relative;
+}
+.badge:after {
+  content: '';
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 9px;
+  height: 9px;
+  background: var(--red);
+  box-shadow: 0 0 0 2px var(--bg);
+  border-radius: 50%;
+}
+#assignees {
+  max-height: 180px;
+  overflow: auto;
+}
+#assignees .option {
+  padding: 5px;
+}
+#assignees input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+}
+body.collapsed #shell {
+  grid-template-columns: 1fr;
+}
+body.collapsed aside {
+  display: none;
+}
+header {
+  gap: 5px;
+}
+header nav {
+  flex: none;
+}
+header button {
+  flex-shrink: 0;
+}
+@media (max-width: 1250px) {
+  .inspecting header .icon {
+    padding: 5px;
+  }
+  .inspecting nav button {
+    padding-inline: 8px;
+  }
+}
+@media (max-width: 1100px) {
+  .inspecting header {
+    gap: 3px;
+  }
+  header nav button {
+    padding-inline: 7px;
+  }
+  .title {
+    gap: 6px;
+  }
+}
+:lang(en) .title button {
+  font-size: 12px;
+  padding-inline: 9px;
+}
+:lang(en) .title .space {
+  flex: 0;
+}
+:lang(en) .title .search {
+  width: 154px;
+}
+:lang(en) #inspector .pair button {
+  font-size: 12px;
+  white-space: normal;
+  max-width: 100%;
+}
+.storyChoices {
+  overflow: auto;
+  max-height: 235px;
+}
+.storyChoices .option {
+  padding: 7px;
+  overflow-wrap: anywhere;
+}
+#toast {
+  line-height: 20px;
+}
+#toast .undo {
+  display: inline-flex;
+  pointer-events: auto;
+  color: var(--brand);
+  margin-left: 9px;
+  padding: 0 4px;
+  line-height: 20px;
 }

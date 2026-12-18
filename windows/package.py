@@ -22,7 +22,8 @@ ELECTRON = '45.8.1'
 DIGEST = '79952d052efe63056a11e868b1261585222a2bad42591d92ee90e7c0e10d1178'
 URL = f'https://github.com/electron/electron/releases/download/v{ELECTRON}/electron-v{ELECTRON}-win32-x64.zip'
 FILES = ('main.cjs', 'preload.cjs', 'client.js', 'style.css', 'index.html', 'package.json',
-         'model.cjs', 'service.cjs', 'sync.cjs', 'github.cjs')
+         'commands.cjs', 'planner.js', 'i18n.js', 'localization.js',
+         'views.js', 'panels.js', 'model.cjs', 'service.cjs', 'sync.cjs', 'github.cjs')
 
 
 def sha(file):

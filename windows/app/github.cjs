@@ -163,6 +163,7 @@ class GitHub {
 class GitRepo {
   constructor(client, name) {
     this.name = name
+    this.client = client
     this.call = (path, ...args) => client.call('/repos/' + name + path, ...args)
   }
   async info() {
@@ -172,6 +173,7 @@ class GitRepo {
       name: this.name,
       id: r.id,
       private: r.private,
+      repositoryOwner: member(r.owner) ? person(r.owner) : null,
       admin: r.permissions?.admin === true,
       write: r.permissions?.push === true && !r.archived,
     }
@@ -184,6 +186,21 @@ class GitRepo {
       if (list.length < 100) return rows
     }
     throw Error('协作者数量过多。')
+  }
+  async pending() {
+    const invitations = await this.client.list('/repos/' + this.name + '/invitations')
+    return invitations
+      .filter((i) => Number.isSafeInteger(i.id) && member(i.invitee))
+      .map((i) => ({ id: i.id, user: person(i.invitee) }))
+  }
+  async revoke(id, login, repository) {
+    const info = await this.info()
+    check(info.id === repository && info.admin && info.write, '仅仓库管理员可以撤销邀请。')
+    check(
+      (await this.pending()).some((i) => i.id === id && i.user.login === login),
+      '邀请已变化，请刷新。',
+    )
+    await this.call('/invitations/' + id, 'DELETE')
   }
   async invite(login, id) {
     const info = await this.info()

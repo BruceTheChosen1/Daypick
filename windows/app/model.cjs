@@ -1,6 +1,7 @@
 'use strict'
 const { randomUUID: uuid } = require('node:crypto')
 const { isDeepStrictEqual: same } = require('node:util')
+const { icons, own } = require('./planner.js')
 const colors = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink']
 const fields = {
   title: ['title'],
@@ -44,13 +45,39 @@ function validate(lines) {
       check(
         Array.isArray(l.columns) &&
           l.columns.every(
-            (c, i) => Number.isSafeInteger(c.id) && c.id >= 0 && (i >= 3 || c.id === i) && text(c.name),
+            (c, i) =>
+              Number.isSafeInteger(c.id) &&
+              c.id >= 0 &&
+              (i >= 3 || c.id === i) &&
+              text(c.name) &&
+              c.name === c.name.trim() &&
+              !/[\r\n]/.test(c.name) &&
+              Object.hasOwn(icons, c.icon),
           ),
       )
     if (l.columnOrder !== undefined)
       check(Array.isArray(l.columnOrder) && l.columnOrder.every(Number.isSafeInteger))
     const statuses = new Set(l.columns?.map((c) => c.id) ?? [0, 1, 2])
     check([0, 1, 2].every((s) => statuses.has(s)) && (!l.columns || statuses.size === l.columns.length))
+    if (l.columns) check(unique(l.columns.map((c) => c.name.toLowerCase())), '列表名称已存在。')
+    const positive = (n) => Number.isSafeInteger(n) && n > 0
+    if (l.columnOrder !== undefined || l.columnOrderChangedAt !== undefined)
+      check(
+        positive(l.columnOrderChangedAt) &&
+          [0, 1, 2].every((i) => l.columnOrder?.includes(i)) &&
+          new Set(l.columnOrder).size === l.columnOrder.length &&
+          l.columnOrder.every((i) => statuses.has(i)),
+      )
+    if (l.lineArchivedAt !== undefined)
+      check(
+        positive(l.lineArchivedAt) &&
+          l.branches.length === 1 &&
+          l.branches[0].tasks.every((t) => t.status === 2),
+        '归档主线包含未完成任务或活动支线。',
+      )
+    if (l.tagPresets !== undefined)
+      for (const preset of Object.values(l.tagPresets))
+        check(positive(preset.tagChangedAt) && (preset.tag === undefined || tagsOK([preset.tag])))
     function task(t) {
       check(
         text(t.id) &&
@@ -91,6 +118,16 @@ function validate(lines) {
         check(Array.isArray(a) && unique(a.map((t) => t.id)))
         a.forEach(task)
       }
+    const closed = new Map()
+    for (const a of l.history) {
+      if (a.state == null) continue
+      check(['completed', 'deleted'].includes(a.state))
+      closed.set(a.id, a.state)
+      if (a.state === 'completed') {
+        check(unique(a.tasks.map((t) => t.id)) && a.tasks.every((t) => t.status === 2))
+        a.tasks.forEach(task)
+      }
+    }
     const branches = new Set(all.map((b) => b.id)),
       seen = new Set()
     for (const e of l.events) {
@@ -98,10 +135,14 @@ function validate(lines) {
       if (['root', 'fork'].includes(e.kind)) {
         check(!seen.has(e.branch) && (e.kind === 'root' ? e.branch === 'main' : seen.has('main')))
         seen.add(e.branch)
-      } else if (!['merge', 'completed', 'deleted'].includes(e.kind)) task(e.task)
+      } else if (e.kind === 'merge') check(e.branch === 'main' && seen.has(e.source))
+      else if (['completed', 'deleted'].includes(e.kind)) {
+        check(closed.get(e.branch) === e.kind && e.task == null && e.source == null)
+        closed.delete(e.branch)
+      } else task(e.task)
       check(seen.has(e.branch))
     }
-    check(seen.size === branches.size)
+    check(seen.size === branches.size && !closed.size)
   }
   return lines
 }
@@ -125,6 +166,7 @@ function event(l, b, kind, t, user) {
   if (t) e.task = structuredClone(t)
   if (user) e.author = { github: { id: user.id, login: user.login } }
   l.events.push(e)
+  return e
 }
 function fork(l, name, user, parentTaskId) {
   check(text(name) && !l.branches.some((b) => b.name === name), '请使用不同的支线名称。')
@@ -139,6 +181,9 @@ function fork(l, name, user, parentTaskId) {
   if (parentTaskId) {
     check(l.branches[0].tasks.some((t) => t.id === parentTaskId))
     b.parentTaskId = parentTaskId
+    delete b.parallel
+    b.base = structuredClone(l.branches[0].tasks)
+    b.tasks = structuredClone(b.base)
   }
   l.branches.push(b)
   event(l, b, 'fork', null, user)
@@ -168,8 +213,15 @@ function edit(l, b, old, patch, user) {
     }
   check(text(t.title), '请填写任务标题。')
   check(old || t.day, '请选择截止日期。')
-  if (!old || old.status !== t.status)
-    t.rank = Math.min(0, ...b.tasks.filter((x) => x.status === t.status).map((x) => x.rank)) - 1
+  if (!old || (old.status !== t.status && patch.rank === undefined))
+    t.rank =
+      Math.min(
+        0,
+        ...l.branches
+          .flatMap(own)
+          .filter((x) => x.status === t.status)
+          .map((x) => x.rank),
+      ) - 1
   if (same(old, t)) return old
   const clocks = (b.taskEdits ??= {})
   const changed = old ? { ...(Object.hasOwn(clocks, t.id) ? clocks[t.id] : {}) } : { added: now }
@@ -187,15 +239,17 @@ function edit(l, b, old, patch, user) {
       : t.status !== old.status
         ? '移至' +
           (l.columns?.find((c) => c.id === t.status)?.name ?? ['待处理', '进行中', '已完成'][t.status])
-        : '编辑',
+        : t.rank !== old.rank
+          ? '调整顺序'
+          : '编辑',
     t,
     user,
   )
   return t
 }
-function seed() {
-  const l = line('快速上手'),
-    b = fork(l, '跨设备协作')
+function seed(L = (s) => s) {
+  const l = line(L('快速上手')),
+    b = fork(l, L('跨设备协作'))
   const examples = [
     [
       '在 Mac 和 Windows 上接力工作',
@@ -221,72 +275,280 @@ function seed() {
   ]
   examples.forEach(([title, status, offset, priority, name, color, notes], i) =>
     edit(l, i === 4 ? b : l.branches[0], null, {
-      title,
-      notes,
+      title: L(title),
+      notes: L(notes),
       priority,
       status,
       day: day(offset),
       due: [1080, 960, 1020, 540, 720][i],
-      tags: [{ name, color }],
+      tags: [{ name: L(name), color }],
     }),
   )
   return { lines: [l], links: [], repos: [], account: null, theme: 'light', selected: l.id }
 }
 
-// Keep opaque Mac fields. Resolve only changes with an unambiguous common base.
+// Resolve each field group with its encrypted edit clock, keeping compound values atomic.
 function merge(base, local, remote) {
   const conflict = () => {
     throw Error('两端有不兼容的修改，已保留两份数据。请导出备份后核对冲突。')
   }
+  const newer = (a, b) => {
+    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a <= 0 || b <= 0) conflict()
+    return a > b
+  }
+  function records(b) {
+    const map = new Map(Object.entries(b.taskEdits || {}).map(([id, clock]) => [id, { clock }]))
+    for (const task of b.tasks) map.set(task.id, { task, clock: map.get(task.id)?.clock || {} })
+    return map
+  }
+  function resolve(old, left, right) {
+    if (same(left, right) || same(old, left)) return right
+    if (same(old, right)) return left
+    if (!old?.task) {
+      if (left?.task && right?.task && !same(left.task, right.task)) conflict()
+      return right?.task ? right : left
+    }
+    const { task: b, clock: prior } = old
+    if (!left?.task || !right?.task) {
+      if (!left?.task && !right?.task)
+        return (left?.clock.removed || 0) > (right?.clock.removed || 0) ? left : right
+      const live = left?.task ? left : right
+      const gone = left?.task ? right : left
+      const latest = Math.max(
+        0,
+        ...Object.keys(fields).map((k) => (live.clock[k] !== prior[k] ? live.clock[k] || 0 : 0)),
+      )
+      return newer(left?.task ? latest : gone?.clock.removed, left?.task ? gone?.clock.removed : latest)
+        ? left
+        : right
+    }
+    const task = { ...right.task },
+      clock = { ...right.clock }
+    const covered = new Set(Object.values(fields).flat())
+    for (const [k, keys] of Object.entries(fields)) {
+      const differs = (x, y) => keys.some((f) => !same(x[f], y[f]))
+      const a = left.clock[k] !== prior[k] ? left.clock[k] : 0
+      const c = right.clock[k] !== prior[k] ? right.clock[k] : 0
+      if (!a && !differs(left.task, b)) continue
+      if (c || differs(right.task, b)) {
+        if (differs(left.task, right.task) ? !newer(a, c) : !(a > c)) continue
+      }
+      for (const key of keys) {
+        if (Object.hasOwn(left.task, key)) task[key] = left.task[key]
+        else delete task[key]
+      }
+      if (a) clock[k] = a
+    }
+    for (const k of new Set([...Object.keys(left.task), ...Object.keys(b)])) {
+      if (covered.has(k) || same(left.task[k], b[k])) continue
+      if (!same(right.task[k], b[k]) && !same(left.task[k], right.task[k])) conflict()
+      if (Object.hasOwn(left.task, k))
+        Object.defineProperty(task, k, {
+          value: left.task[k],
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        })
+      else delete task[k]
+    }
+    return { task, clock }
+  }
+  // A transfer and a concurrent edit describe one task. Reconcile before merging its two branches.
+  const previous = new Set(base.flatMap((l) => l.events.map((e) => e.id)))
+  const moved = new Set(
+    [...local, ...remote].flatMap((l) =>
+      l.events.filter((e) => e.kind === '移入' && !previous.has(e.id)).map((e) => e.task.id),
+    ),
+  )
+  if (moved.size) {
+    local = structuredClone(local)
+    remote = structuredClone(remote)
+    function owners(lines) {
+      const map = new Map()
+      for (const l of lines)
+        for (const b of l.branches)
+          for (const task of own(b)) {
+            if (!moved.has(task.id)) continue
+            const key = JSON.stringify([storyID(l), task.id])
+            if (map.has(key)) conflict()
+            map.set(key, {
+              owner: JSON.stringify([l.id, b.id]),
+              b,
+              task,
+              clock: b.taskEdits?.[task.id] || {},
+            })
+          }
+      return map
+    }
+    const a = owners(local),
+      c = owners(remote)
+    for (const [key, old] of owners(base)) {
+      const left = a.get(key),
+        right = c.get(key)
+      if (!left || !right) {
+        if ((left || right) && (left || right).owner !== old.owner) conflict()
+        continue
+      }
+      if (left.owner === old.owner && right.owner === old.owner) continue
+      if (left.owner !== old.owner && right.owner !== old.owner && left.owner !== right.owner) conflict()
+      const result = resolve(old, left, right)
+      for (const side of [left, right]) {
+        const record = side.owner === old.owner ? old : result
+        side.b.tasks[side.b.tasks.indexOf(side.task)] = record.task
+        const clock = { ...record.clock }
+        if (record === result && side.clock.added) clock.added = side.clock.added
+        if (Object.keys(clock).length) side.b.taskEdits = { ...side.b.taskEdits, [side.task.id]: clock }
+        else if (side.b.taskEdits) delete side.b.taskEdits[side.task.id]
+      }
+    }
+  }
   function combine(b, l, r, key = 'lines') {
+    if (key === 'linesRow' && b && l && r) {
+      const closed = [l, r].map((x) => x.lineArchivedAt !== b.lineArchivedAt)
+      if (closed[0] !== closed[1]) {
+        const opposite = closed[0] ? r : l
+        if (
+          ['lineName', 'branches', 'history', 'events', 'columns', 'columnOrder'].some(
+            (k) => !same(opposite[k], b[k]),
+          )
+        )
+          conflict()
+      }
+    }
     if (same(l, b) || same(l, r)) return r
     if (same(r, b)) return l
+    if (b === undefined && key === 'columns') b = require('./planner.js').defaults
     if (b == null || l == null || r == null) {
       if (b === undefined && [l, r].every((v) => v && typeof v === 'object' && !Array.isArray(v))) b = {}
       else return conflict()
     }
     if (Array.isArray(b)) {
-      if (!['lines', 'branches', 'tasks', 'history', 'events', 'columns'].includes(key)) return conflict()
+      if (!['lines', 'branches', 'history', 'events', 'columns'].includes(key)) conflict()
       const maps = [b, l, r].map((a) => new Map(a.map((x) => [x.id, x])))
       return [...new Set([...maps[2].keys(), ...maps[1].keys()])]
         .map((id) => {
           const [old, left, right] = maps.map((m) => m.get(id))
-          if (!old && left && right && !same(left, right)) return conflict()
-          if (key === 'tasks' && old && left && right) {
-            const out = { ...right }
-            for (const keys of Object.values(fields)) {
-              const diff = (x, y) => keys.some((k) => !same(x[k], y[k]))
-              if (!diff(left, old)) continue
-              if (diff(right, old) && diff(left, right)) return conflict()
-              for (const k of keys)
-                if (Object.hasOwn(left, k)) out[k] = left[k]
-                else delete out[k]
-            }
-            return out
-          }
-          return combine(old, left, right, 'row')
+          if (!old && left && right && !same(left, right)) conflict()
+          return combine(old, left, right, key + 'Row')
         })
         .filter(Boolean)
     }
-    if (typeof b !== 'object' || typeof l !== 'object' || typeof r !== 'object') {
-      if (Number.isSafeInteger(l) && Number.isSafeInteger(r) && Object.hasOwn(fields, key))
-        return Math.max(l, r)
-      return conflict()
+    if ([b, l, r].some((v) => typeof v !== 'object')) conflict()
+    const ignore = new Set()
+    const result = []
+    if (key === 'linesRow') {
+      ignore.add('lineArchivedAt')
+      if (l.lineArchivedAt || r.lineArchivedAt)
+        result.push(['lineArchivedAt', Math.max(l.lineArchivedAt || 0, r.lineArchivedAt || 0)])
+      if (l.tagPresets || r.tagPresets) {
+        ignore.add('tagPresets')
+        const presets = []
+        for (const id of new Set([...Object.keys(r.tagPresets || {}), ...Object.keys(l.tagPresets || {})])) {
+          const [old, left, right] = [b, l, r].map((v) =>
+            Object.hasOwn(v.tagPresets || {}, id) ? v.tagPresets[id] : undefined,
+          )
+          if (same(old, left) || same(left, right)) presets.push([id, right])
+          else if (same(old, right)) presets.push([id, left])
+          else presets.push([id, newer(left?.tagChangedAt, right?.tagChangedAt) ? left : right])
+        }
+        result.push(['tagPresets', Object.fromEntries(presets.filter(([, v]) => v !== undefined))])
+      }
     }
-    return Object.fromEntries(
-      [...new Set([...Object.keys(r), ...Object.keys(l)])]
-        .map((k) => [
-          k,
-          combine(
-            Object.hasOwn(b, k) ? b[k] : undefined,
-            Object.hasOwn(l, k) ? l[k] : undefined,
-            Object.hasOwn(r, k) ? r[k] : undefined,
-            k,
-          ),
-        ])
-        .filter(([, v]) => v !== undefined),
-    )
+    if (key === 'branchesRow') {
+      ignore.add('tasks')
+      ignore.add('taskEdits')
+      const maps = [b, l, r].map(records),
+        tasks = [],
+        edits = []
+      const original = new Set(b.tasks.map((t) => t.id))
+      const ids = new Set(
+        [...r.tasks, ...l.tasks]
+          .map((t) => t.id)
+          .filter((id) => !original.has(id))
+          .concat([...original], [...maps[2].keys()], [...maps[1].keys()]),
+      )
+      for (const id of ids) {
+        const record = resolve(...maps.map((m) => m.get(id)))
+        if (record?.task) tasks.push(record.task)
+        if (record && Object.keys(record.clock).length) edits.push([id, record.clock])
+      }
+      result.push(['tasks', tasks])
+      if (edits.length) result.push(['taskEdits', Object.fromEntries(edits)])
+    }
+    const timed = {
+      linesRow: ['lineName', 'columnOrder', 'name'],
+      branchesRow: ['name'],
+      columnsRow: ['name', 'icon'],
+    }
+    for (const field of timed[key] || []) {
+      const clock = field + 'ChangedAt'
+      if (same(l[field], b[field]) && same(l[clock], b[clock])) continue
+      if (same(r[field], b[field]) && same(r[clock], b[clock])) continue
+      const pick = same(l[field], r[field])
+        ? l[clock] > r[clock]
+          ? l
+          : r
+        : newer(l[clock], r[clock])
+          ? l
+          : r
+      result.push([field, pick[field]], [clock, pick[clock]])
+      ignore.add(field)
+      ignore.add(clock)
+    }
+    for (const k of new Set([...Object.keys(r), ...Object.keys(l)])) {
+      if (ignore.has(k)) continue
+      result.push([
+        k,
+        combine(
+          ...[b, l, r].map((v) => (Object.hasOwn(v, k) ? v[k] : undefined)),
+          ['linesRow', 'branchesRow'].includes(key) ? k : 'value',
+        ),
+      ])
+    }
+    return Object.fromEntries(result.filter(([, v]) => v !== undefined))
   }
-  return validate(combine(base, local, remote))
+  const result = structuredClone(combine(base, local, remote))
+  const names = new Map(),
+    ids = new Set()
+  for (const line of result) {
+    const story = storyID(line)
+    if (!names.has(story)) {
+      const [old, left, right] = [base, local, remote].map((lines) => lines.find((l) => storyID(l) === story))
+      const changed = (v) => v && old && (v.name !== old.name || v.nameChangedAt !== old.nameChangedAt)
+      const chosen =
+        changed(left) && changed(right)
+          ? newer(left.nameChangedAt, right.nameChangedAt)
+            ? left
+            : right
+          : changed(left)
+            ? left
+            : right || left
+      names.set(story, chosen)
+    }
+    const chosen = names.get(story)
+    line.name = chosen.name
+    if (chosen.nameChangedAt !== undefined) line.nameChangedAt = chosen.nameChangedAt
+    if (!unique(line.branches.slice(1).map((b) => b.name))) conflict()
+    for (const b of [...line.branches.slice(1), ...line.history]) {
+      if (ids.has(b.id)) conflict()
+      ids.add(b.id)
+    }
+  }
+  return validate(result)
 }
-module.exports = { check, member, text, storyID, validate, day, line, fork, edit, seed, merge, colors, same }
+module.exports = {
+  event,
+  check,
+  member,
+  text,
+  storyID,
+  validate,
+  day,
+  line,
+  fork,
+  edit,
+  seed,
+  merge,
+  colors,
+  same,
+}
