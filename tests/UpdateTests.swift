@@ -15,10 +15,21 @@ import Foundation
     let betaTags = ["v0.10.0-beta-2", "v0.10.0-beta-10", "v0.2.1"]
     precondition(beta2 < beta10 && beta10 < new && new > old)
     precondition(beta10.description == "0.10.0-beta-10")
-    precondition(AppVersion.latest(betaTags) == "v0.2.1")
+    precondition(AppVersion.latest(betaTags, includingBeta: false) == "v0.2.1")
+    precondition(AppVersion.latest(betaTags) == "v0.10.0-beta-10")
     precondition(AppVersion.latest(betaTags, includingBeta: true) == "v0.10.0-beta-10")
     precondition(AppVersion.latest(betaTags + ["0.10.0"], includingBeta: true) == "0.10.0")
-    precondition(!old.canUpdate(to: beta10) && !new.canUpdate(to: beta10))
+    precondition(old.canUpdate(to: beta10) && !new.canUpdate(to: beta10))
+    let suite = "daypick.update.tests." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let prefs = UpdatePreferences(defaults: defaults)
+    prefs.skip("v0.10.0-beta-10")
+    prefs.skip("v0.10.0")
+    precondition(UpdatePreferences(defaults: UserDefaults(suiteName: suite)!).skippedBeta == beta10)
+    precondition(AppVersion.latest(betaTags + ["0.9.0"], skippingBetaThrough: prefs.skippedBeta) == "0.9.0")
+    precondition(AppVersion.latest(betaTags + ["0.10.0"], skippingBetaThrough: prefs.skippedBeta) == "0.10.0")
+    precondition(AppVersion.latest(betaTags + ["0.10.0-beta-11"], skippingBetaThrough: prefs.skippedBeta) == "0.10.0-beta-11")
     precondition(beta2.canUpdate(to: beta10) && beta10.canUpdate(to: new))
     precondition(!beta10.canUpdate(to: beta2) && !beta2.canUpdate(to: beta2))
     for invalid in ["0.10.0-beta", "0.10.0-beta-0", "0.10.0-beta-02", "0.10.0-beta-+2",
@@ -51,11 +62,11 @@ import Foundation
       _ = try await privateRepo.latest(allowSSH: false)
       preconditionFailure("Silent lookup must not use SSH")
     } catch UpdateIssue.access {}
-    let tags = try await privateRepo.latest(allowSSH: true)
+    let tags = try await privateRepo.latest(allowSSH: true, includingBeta: false)
     precondition(tags.tag == "v0.10.0" && tags.viaSSH)
     guard case .current = try await source.checkVersion(current: new),
       case .needsAccess(_, let privateTag) = try await privateRepo.checkVersion(current: old),
-      privateTag == "v0.10.0" else { fatalError("Missing current or private release state") }
+      privateTag == "v1.0.0-beta-10" else { fatalError("Missing current or private release state") }
     guard case .needsAccess(_, let privateBeta) = try await privateRepo.checkVersion(current: beta2),
       privateBeta == "v1.0.0-beta-10" else { fatalError("Missing private beta tag") }
     let offline = GitHubUpdate(fetch: { _ in throw URLError(.notConnectedToInternet) })
@@ -110,8 +121,8 @@ import Foundation
       let rejected = try? await invalid.release("v0.10.0")
       precondition(rejected == nil)
     }
-    func betaFeed(prerelease: Bool = true, draft: Bool = false) -> GitHubUpdate {
-      GitHubUpdate(fetch: { request in
+    func betaFeed(prerelease: Bool = true, draft: Bool = false, preferences: UpdatePreferences = UpdatePreferences()) -> GitHubUpdate {
+      GitHubUpdate(preferences: preferences, fetch: { request in
         if request.url!.lastPathComponent == "tags" {
           return (try JSONSerialization.data(withJSONObject: betaTags.map { ["name": $0] }), 200)
         }
@@ -123,7 +134,9 @@ import Foundation
         return (Data(record.utf8), 200)
       })
     }
-    guard case .current = try await betaFeed().checkVersion(current: old),
+    guard case .current = try await betaFeed(preferences: prefs).checkVersion(current: old),
+      case .available(let firstBeta) = try await betaFeed().checkVersion(current: old),
+      firstBeta.tag == "v0.10.0-beta-10",
       case .available(let nextBeta) = try await betaFeed().checkVersion(current: beta2),
       nextBeta.tag == "v0.10.0-beta-10",
       case .available(let finalRelease) = try await mock(attached).checkVersion(current: beta10),
@@ -151,7 +164,9 @@ import Foundation
         publicKey: key.publicKey.rawRepresentation, target: from == old ? target : betaTarget,
         from: from, to: to)
     }
-    precondition((try? stageBeta(betaZip, from: old, to: beta10)) == nil)
+    let first = try stageBeta(betaZip, from: old, to: beta10)
+    try StagedUpdate.check(first.candidate, version: beta10)
+    first.discard()
     precondition((try? stageBeta(betaZip, from: beta2, to: new)) == nil)
     precondition((try? stageBeta(zip, from: beta2, to: beta10)) == nil)
     precondition((try? stageBeta(betaZip, from: beta2, to: AppVersion("0.10.0-beta-11")!)) == nil)

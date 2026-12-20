@@ -24,7 +24,7 @@ struct GitHubUpdate {
   func checkVersion(current: AppVersion? = .installed) async throws -> Check {
     guard let current else { throw UpdateIssue.message(L("无法识别当前版本。")) }
     do {
-      let result = try await latest(allowSSH: true, includingBeta: current.isBeta)
+      let result = try await latest(allowSSH: true)
       try Task.checkCancellation()
       guard let tag = result.tag, let version = AppVersion(tag) else {
         return .current(L("仓库暂无适用于当前版本的标签。"))
@@ -56,12 +56,14 @@ struct GitHubUpdate {
   private struct Tag: Decodable { let name: String }
   typealias Fetch = (URLRequest) async throws -> (Data, Int)
   let token: String
+  let preferences: UpdatePreferences
   let fetch: Fetch
   let ssh: () throws -> [String]
 
-  init(token: String = "", fetch: @escaping Fetch = GitHubUpdate.request,
+  init(token: String = "", preferences: UpdatePreferences = UpdatePreferences(), fetch: @escaping Fetch = GitHubUpdate.request,
     ssh: @escaping () throws -> [String] = GitHubUpdate.privateTags) {
     self.token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+    self.preferences = preferences
     self.fetch = fetch
     self.ssh = ssh
   }
@@ -106,18 +108,21 @@ struct GitHubUpdate {
   }
 
   // Tag listing order is independent of numeric version order.
-  func latest(allowSSH: Bool, includingBeta: Bool = false) async throws -> (tag: String?, viaSSH: Bool) {
+  func latest(allowSSH: Bool, includingBeta: Bool = true) async throws -> (tag: String?, viaSSH: Bool) {
+    func select(_ tags: [String]) -> String? {
+      AppVersion.latest(tags, includingBeta: includingBeta, skippingBetaThrough: preferences.skippedBeta)
+    }
     var names = [String]()
     do {
       for page in 1...100 {
         let data = try await get("tags?per_page=100&page=\(page)")
         let rows = try JSONDecoder().decode([Tag].self, from: data)
         names.append(contentsOf: rows.map(\.name))
-        if rows.count < 100 { return (AppVersion.latest(names, includingBeta: includingBeta), false) }
+        if rows.count < 100 { return (select(names), false) }
       }
       throw UpdateIssue.message(L("发布标签过多，无法可靠判断最新版本。"))
     } catch UpdateIssue.access where allowSSH && token.isEmpty {
-      do { return (try AppVersion.latest(ssh(), includingBeta: includingBeta), true) }
+      do { return (try select(ssh()), true) }
       catch { throw UpdateIssue.access }
     }
   }

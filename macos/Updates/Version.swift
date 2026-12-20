@@ -49,14 +49,30 @@ struct AppVersion: Comparable, CustomStringConvertible {
   }
 
   func canUpdate(to next: Self) -> Bool {
-    (isBeta || !next.isBeta) && next > self
+    next > self
   }
 
-  static func latest(_ tags: [String], includingBeta: Bool = false) -> String? {
+  static func latest(_ tags: [String], includingBeta: Bool = true, skippingBetaThrough skipped: Self? = nil) -> String? {
     tags.compactMap { tag -> (Self, String)? in
       guard let version = Self(tag), includingBeta || !version.isBeta else { return nil }
+      if version.isBeta, let skipped, skipped.isBeta, version <= skipped { return nil }
       return (version, tag)
     }.max { $0.0 < $1.0 }?.1
+  }
+}
+
+struct UpdatePreferences {
+  var defaults: UserDefaults = .standard
+  private let key = "skippedDaypickBeta"
+
+  var skippedBeta: AppVersion? {
+    guard let tag = defaults.string(forKey: key), let version = AppVersion(tag), version.isBeta else { return nil }
+    return version
+  }
+
+  func skip(_ tag: String) {
+    guard let version = AppVersion(tag), version.isBeta else { return }
+    defaults.set(version.description, forKey: key)
   }
 }
 

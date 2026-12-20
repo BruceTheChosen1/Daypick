@@ -454,6 +454,7 @@
 "删除标签「%1$@」？" = "Delete tag “%1$@”?";
 "将从当前故事的 %1$@ 个任务和草稿中移除此标签。任务、其他标签和历史记录都会保留。" = "This removes the tag from %1$@ task(s) and any draft in this story. All tasks, other tags and history will be kept.";
 "梳理版本需求" = "Outline release requirements";
+"跳过此版本" = "Skip This Version";
 "检查应用更新…" = "Check for Updates…";
 "橙色" = "Orange";
 "正在下载并验证更新包…" = "Downloading and verifying the update…";

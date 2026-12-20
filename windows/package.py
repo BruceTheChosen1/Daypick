@@ -1,29 +1,26 @@
-"""Build a portable, unsigned Windows x64 package from a verified Electron archive."""
+"""Build a portable, unsigned Windows x64 package from the native WPF project."""
 import argparse
 from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
-import plistlib
 import re
+import plistlib
 import shutil
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
-import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-ELECTRON = '45.8.1'
-DIGEST = '79952d052efe63056a11e868b1261585222a2bad42591d92ee90e7c0e10d1178'
-URL = f'https://github.com/electron/electron/releases/download/v{ELECTRON}/electron-v{ELECTRON}-win32-x64.zip'
-FILES = ('main.cjs', 'preload.cjs', 'client.js', 'style.css', 'index.html', 'package.json',
-         'commands.cjs', 'planner.js', 'i18n.js', 'localization.js',
-         'views.js', 'panels.js', 'model.cjs', 'service.cjs', 'sync.cjs', 'github.cjs')
+sys.path.insert(0, str(ROOT / 'macos'))
+import package_version as versions
+
+PROJECT = HERE / 'Native/Desktop/Daypick.csproj'
 
 
 def sha(file):
@@ -34,39 +31,7 @@ def sha(file):
     return h.hexdigest()
 
 
-def electron_zip(work):
-    supplied = os.environ.get('DAYPICK_ELECTRON_ZIP')
-    cache = ROOT / 'dist/windows/.cache' / URL.rsplit('/', 1)[1]
-    source = Path(supplied) if supplied else cache
-    if not supplied and not cache.exists():
-        print(f'正在下载 Electron {ELECTRON} Windows x64…', flush=True)
-        source = work / 'electron.zip'
-        with urllib.request.urlopen(URL, timeout=120) as remote, source.open('wb') as stream:
-            shutil.copyfileobj(remote, stream)
-    if sha(source) != DIGEST:
-        raise ValueError(f'Electron SHA-256 校验失败，请检查或重新下载 {source}')
-    if not supplied and source != cache:
-        cache.parent.mkdir(exist_ok=True)
-        source.replace(cache)
-        return cache
-    return source
-
-
-def prepare_tools(work):
-    npm = shutil.which('npm')
-    if not npm:
-        raise SystemExit('找不到 npm，请安装包含 npm 的 Node.js 22 或更新版本。')
-    tools = work / 'tools'
-    tools.mkdir()
-    for name in ('package.json', 'package-lock.json', 'brand.mjs'):
-        shutil.copyfile(HERE / name, tools / name)
-    print('正在准备 Windows 打包工具…', flush=True)
-    subprocess.run([npm, 'ci', '--include=dev', '--ignore-scripts', '--prefer-offline',
-                    '--no-audit', '--no-fund'], cwd=tools, check=True)
-    return tools
-
-
-def replace_manifest(path, expected, contents):
+def replace_file(path, expected, contents):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temp = Path(stream.name)
         stream.write(contents)
@@ -79,80 +44,119 @@ def replace_manifest(path, expected, contents):
         temp.unlink(missing_ok=True)
 
 
-@contextmanager
-def package_version(requested):
-    """Keep the app, tool manifest and lockfile root on the same release."""
-    version = requested or json.loads((HERE / 'app/package.json').read_bytes())['version']
-    match = re.fullmatch(r'v?((?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2})', version)
-    if not match or any(len(n) > 5 or int(n) > 65535 for n in match[1].split('.')):
-        raise ValueError('请输入三段数字版本号，每段不超过 65535。')
-    written = []
+def field(root, name):
+    entries = [(group, entry) for group in root.findall('PropertyGroup')
+               for entry in group.findall(name)]
+    if len(entries) != 1 or any('Condition' in node.attrib for node in entries[0]):
+        raise ValueError(f'Daypick.csproj 需要唯一且无条件的 <{name}>。')
+    return (entries[0][1].text or '').strip()
+
+
+def settings(raw):
     try:
-        for name in ('app/package.json', 'package.json', 'package-lock.json'):
-            path = HERE / name
-            original = path.read_bytes()
-            data = json.loads(original)
-            entries = [data]
-            if name == 'package-lock.json':
-                entries.append(data['packages'][''])
-            if all(entry['version'] == match[1] for entry in entries):
-                continue
-            for entry in entries:
-                entry['version'] = match[1]
-            updated = (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode()
-            replace_manifest(path, original, updated)
-            written.append((path, original, updated))
-        yield
+        root = ET.fromstring(raw)
+    except ET.ParseError as error:
+        raise ValueError(f'Daypick.csproj 格式错误，{error}') from error
+    version = field(root, 'Version')
+    build = field(root, 'DaypickBuild')
+    info = {'CFBundleVersion': build, 'CFBundleShortVersionString': version}
+    if versions.configure(info, version, build) != version or not build:
+        raise ValueError('请检查 Daypick.csproj 的版本号和构建号。')
+    if any(int(n) > 65535 for n in info['CFBundleShortVersionString'].split('.')):
+        raise ValueError('Windows 版本号每段不超过 65535。')
+    return version, build, info
+
+
+def project_version(raw):
+    return settings(raw)[0]
+
+
+def updated_project(raw, requested, build=None):
+    current, number, info = settings(raw)
+    version = versions.configure(info, requested, build)
+    # Change only the two unconditional MSBuild literals, preserving comments and CRLF.
+    for name, old, new in [('Version', current, version), ('DaypickBuild', number, info['CFBundleVersion'])]:
+        if old == new:
+            continue
+        pattern = (rf'(<{name}>\s*)' + re.escape(old) + rf'(\s*</{name}>)').encode()
+        raw, count = re.subn(pattern, lambda m: m[1] + new.encode('ascii') + m[2], raw)
+        if count != 1:
+            raise ValueError(f'无法安全更新 Daypick.csproj 的 <{name}>。')
+    if settings(raw)[:2] != (version, info['CFBundleVersion']):
+        raise ValueError('无法安全更新 Daypick.csproj。')
+    return raw
+
+
+@contextmanager
+def package_version(requested, build=None):
+    original = PROJECT.read_bytes()
+    updated = updated_project(original, requested, build)
+    version = project_version(updated)
+    if updated == original:
+        yield version
+        return
+    replace_file(PROJECT, original, updated)
+    try:
+        yield version
     except BaseException:
-        for path, original, updated in reversed(written):
-            try:
-                replace_manifest(path, updated, original)
-            except (OSError, ValueError) as error:
-                print(f'请检查版本文件 {path}，{error}', file=sys.stderr)
+        try:
+            replace_file(PROJECT, updated, original)
+        except (OSError, ValueError) as error:
+            print(f'请检查版本文件 {PROJECT}，{error}', file=sys.stderr)
         raise
 
 
-def package(prepare=False):
-    if not shutil.which('node') or int(subprocess.check_output(
-            ['node', '-p', 'process.versions.node.split(".")[0]'], text=True)) < 22:
-        raise SystemExit('Windows 打包需要 Node.js 22 或更新版本和 npm。')
-    files = {name: (HERE / 'app' / name).read_bytes() for name in FILES}
-    version = json.loads(files['package.json'])['version']
-    readme = (HERE / 'README.md').read_bytes()
-    png = (ROOT / 'docs/daypick.png').read_bytes()
-    if not re.fullmatch(r'\d+\.\d+\.\d+', version):
-        raise ValueError('Invalid Windows version')
-    client = plistlib.loads((ROOT / 'macos/Info.plist').read_bytes())['DaypickGitHubClientID']
-    if not re.fullmatch('[A-Za-z0-9]{12,32}', client):
-        raise ValueError('Missing public OAuth Client ID')
-    folder = ROOT / 'dist/windows' / ('v' + version)
+def verify_native(runtime):
+    required = ['Daypick.exe', 'Daypick.dll', 'Core.dll', 'PresentationFramework.dll',
+                'coreclr.dll', 'Daypick.runtimeconfig.json', 'Daypick.deps.json']
+    for name in required:
+        if not (runtime / name).is_file():
+            raise ValueError(f'缺少 Windows 运行文件 {name}')
+    version = project_version(PROJECT.read_bytes())
+    libraries = json.loads((runtime / 'Daypick.deps.json').read_bytes())['libraries']
+    if f'Daypick/{version}' not in libraries:
+        raise ValueError('Windows 编译产物版本与 Daypick.csproj 不一致。')
+    for file in runtime.rglob('*'):
+        if file.suffix.lower() in {'.js', '.cjs', '.mjs', '.asar', '.html', '.node'} or file.name.lower() in {
+            'electron.exe', 'node.exe', 'webview2loader.dll', 'chrome_elf.dll'
+        }:
+            raise ValueError(f'原生包中包含不应发布的文件 {file.name}')
+    with (runtime / 'Daypick.exe').open('rb') as stream:
+        stream.seek(60)
+        stream.seek(int.from_bytes(stream.read(4), 'little'))
+        if stream.read(6) != b'PE\0\0\x64\x86':
+            raise ValueError('Windows x64 executable expected')
+
+
+def package(version, release=False):
+    snapshot = PROJECT.read_bytes()
+    current, build, _ = settings(snapshot)
+    if current != version:
+        raise ValueError('Windows 工程版本已改变，请重新打包。')
+    key = Path.home() / '.config/daypick-release/ed25519.key'
+    if release and not key.is_file():
+        raise ValueError('未找到发布签名密钥。仅打本地包请运行 make package-windows。')
+    dotnet = shutil.which('dotnet')
+    if not dotnet and os.environ.get('DOTNET_ROOT'):
+        dotnet = shutil.which('dotnet', path=os.environ['DOTNET_ROOT'])
+    if not dotnet:
+        raise ValueError('请安装 .NET 10 SDK，并将 dotnet 加入 PATH。')
+    folder = ROOT / 'dist/windows' / ('releases' if release else 'local') / ('v' + version)
     folder.mkdir(exist_ok=True, parents=True)
-    base = f'Daypick-{version}-Windows-x64'
+    base = f'Daypick-{version}-build{build}-Windows-x64'
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         work = Path(tmp)
-        tools = prepare_tools(work) if prepare else HERE
-        source = electron_zip(work)
-        print(f'正在生成 Daypick Windows {version} 并验证压缩包…', flush=True)
         runtime = work / 'Daypick'
-        with zipfile.ZipFile(source) as archive:
-            archive.extractall(runtime)
-        (runtime / 'resources/default_app.asar').unlink()
-        app = runtime / 'resources/app'
-        app.mkdir()
-        for name, data in files.items():
-            (app / name).write_bytes(data)
-        (app / 'config.json').write_text(json.dumps({'clientId': client}), encoding='utf8')
-        (app / 'icon.png').write_bytes(png)
-        ico = work / 'Daypick.ico'
-        ico.write_bytes(struct.pack('<HHHBBBBHHII', 0, 1, 1, 0, 0, 0, 0, 1, 32, len(png), 22) + png)
-        subprocess.run(['node', tools / 'brand.mjs', runtime / 'electron.exe',
-                        runtime / 'Daypick.exe', ico, version], check=True)
-        (runtime / 'electron.exe').unlink()
-        with (runtime / 'Daypick.exe').open('rb') as stream:
-            stream.seek(60)
-            stream.seek(int.from_bytes(stream.read(4), 'little'))
-            if stream.read(6) != b'PE\0\0\x64\x86':
-                raise ValueError('Windows x64 executable expected')
+        print(f'正在编译 Daypick Windows 原生版 {version}…', flush=True)
+        subprocess.run([dotnet, 'publish', str(PROJECT),
+                        '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
+                        '-p:DebugType=None', '-p:DebugSymbols=false',
+                        '--artifacts-path', str(work / 'artifacts'), '-o', str(runtime)], check=True)
+        if PROJECT.read_bytes() != snapshot:
+            raise ValueError('编译期间 Windows 工程版本已改变，请重新打包。')
+        verify_native(runtime)
+        (runtime / 'Daypick.version').write_text(version, encoding='ascii')
+        readme = (HERE / 'README.md').read_bytes()
         (runtime / '使用说明.txt').write_bytes(readme)
         output = work / (base + '.zip')
         with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
@@ -162,31 +166,53 @@ def package(prepare=False):
         with zipfile.ZipFile(output) as archive:
             if archive.testzip() is not None:
                 raise ValueError('Invalid package')
+        files = [output]
+        if release:
+            update = work / 'Daypick-Windows-x64.zip'
+            shutil.copyfile(output, update)
+            public = plistlib.loads((ROOT / 'macos/Info.plist').read_bytes())['DaypickUpdatePublicKey']
+            if sys.platform == 'darwin':
+                cmd = ['xcrun', 'swift', str(ROOT / 'macos/SignUpdate.swift'), str(update), public]
+            else:
+                cmd = [dotnet, 'run', '--project', str(HERE / 'Native/Sign'), '--', str(update), public]
+            subprocess.run(cmd, check=True)
+            signature = update.with_suffix('.zip.sig')
+            if signature.stat().st_size != 64 or sha(output) != sha(update):
+                raise ValueError('Windows 更新包签名验证失败。')
+            files.extend([update, signature])
         checksum = work / (base + '.sha256')
-        checksum.write_text(sha(output) + '  ' + output.name + '\n', encoding='ascii')
-        i = 1
-        while (folder / ('build' + str(i))).exists():
-            i += 1
-        final = folder / ('build' + str(i))
+        checksum.write_text(''.join(f'{sha(f)}  {f.name}\n' for f in files), encoding='ascii')
+        dest = folder / ('build' + build)
+        final, repeat = dest, 1
+        while final.exists() or final.is_symlink():
+            repeat += 1
+            final = folder / f'{dest.name}-{repeat}'
         assets = work / 'verified'
         assets.mkdir()
-        for file in [output, checksum]:
+        for file in files + [checksum]:
             file.rename(assets / file.name)
+        if PROJECT.read_bytes() != snapshot:
+            raise ValueError('打包期间工程已改变，请重新打包。')
         assets.rename(final)
-        print('Windows x64 便携包已验证（未签名）')
-        print(final / output.name)
-        print(final / checksum.name)
+        if release:
+            if '-beta-' in version:
+                print('请将 GitHub Release 标记为 Pre-release。')
+            print(f'Windows 发布包已签名并验证。请上传以下目录中的文件到 GitHub Release v{version}。')
+        else:
+            print('Windows 本地包已验证，未签名。')
+        print(final)
         if sys.platform == 'darwin' and os.environ.get('DAYPICK_REVEAL_PACKAGE') == '1':
             subprocess.run(['/usr/bin/open', final], check=False)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--prepare', action='store_true', help='Install locked build tools in a temporary folder')
     parser.add_argument('--version', help='Set the Windows release version, e.g. v1.0.1')
+    parser.add_argument('--build', help='Manual build number, also used as the Beta number')
+    parser.add_argument('--release', action='store_true', help='Sign the Windows update archive')
     try:
         args = parser.parse_args()
-        with package_version(args.version):
-            package(args.prepare)
+        with package_version(args.version, args.build) as version:
+            package(version, args.release)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         raise SystemExit(f'Windows 打包失败，{error}') from None
