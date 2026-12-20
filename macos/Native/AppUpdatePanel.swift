@@ -98,6 +98,13 @@ struct AppUpdatePanel: View {
           Button(L("关闭")) { store.panel = nil }.keyboardShortcut(.cancelAction)
           switch phase {
           case .available(let release):
+            if AppVersion(release.tag)?.isBeta == true {
+              Button(L("跳过此版本")) {
+                UpdatePreferences().skip(release.tag)
+                store.availableAppTag = nil
+                store.panel = nil
+              }
+            }
             downloadButton(release)
           case .downloading:
             downloadButton(nil)

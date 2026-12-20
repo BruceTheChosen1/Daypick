@@ -61,10 +61,13 @@ import SwiftUI
           guard scenePhase == .active, Date().timeIntervalSince1970 - lastAppTagCheck >= 86400,
             let current = AppVersion.installed else { return }
           lastAppTagCheck = Date().timeIntervalSince1970
-          guard let result = try? await GitHubUpdate().latest(allowSSH: false, includingBeta: current.isBeta),
+          guard let result = try? await GitHubUpdate().latest(allowSSH: false),
             !Task.isCancelled, store.panel?.id != "appUpdate" else { return }
-          if let tag = result.tag, let version = AppVersion(tag), current.canUpdate(to: version) {
+          if let tag = result.tag, let version = AppVersion(tag), current.canUpdate(to: version),
+            !version.isBeta || UpdatePreferences().skippedBeta.map({ version > $0 }) != false {
             store.availableAppTag = tag
+          } else {
+            store.availableAppTag = nil
           }
         }
         #endif
